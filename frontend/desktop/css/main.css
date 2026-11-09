@@ -1,0 +1,128 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  line-height: 1.5;
+}
+
+body.theme-dark {
+  background-color: #14171c;
+  color: #e8edf2;
+}
+
+body.theme-light {
+  background-color: #f4f6f8;
+  color: #1c2229;
+}
+
+.app-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 1.25rem 1.75rem;
+  border-bottom: 1px solid #2a313c;
+}
+
+body.theme-light .app-header {
+  border-bottom-color: #d6dde6;
+}
+
+.app-header h1 {
+  margin: 0;
+  font-size: 1.4rem;
+}
+
+.subtitle {
+  margin: 0.2rem 0 0;
+  font-size: 0.9rem;
+  color: #93a1b2;
+}
+
+body.theme-light .subtitle {
+  color: #556270;
+}
+
+.badge {
+  padding: 0.3rem 0.7rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.badge-pending {
+  background-color: #3a3f4b;
+  color: #d7dee8;
+}
+
+.badge-ok {
+  background-color: #1d5b3a;
+  color: #d9f7e6;
+}
+
+.badge-error {
+  background-color: #7c2424;
+  color: #fde4e4;
+}
+
+.container {
+  max-width: 900px;
+  margin: 1.5rem auto;
+  padding: 0 1.5rem 2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.card {
+  background-color: #1c2129;
+  border: 1px solid #2a313c;
+  border-radius: 8px;
+  padding: 1.1rem 1.25rem;
+}
+
+body.theme-light .card {
+  background-color: #ffffff;
+  border-color: #d6dde6;
+}
+
+.card h2 {
+  margin: 0 0 0.85rem;
+  font-size: 1.05rem;
+}
+
+.kv-grid {
+  display: grid;
+  grid-template-columns: 180px 1fr;
+  gap: 0.45rem 1rem;
+  margin: 0;
+}
+
+.kv-grid dt {
+  color: #93a1b2;
+  font-weight: 500;
+}
+
+body.theme-light .kv-grid dt {
+  color: #556270;
+}
+
+.kv-grid dd {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.92rem;
+}
+
+.error-banner {
+  background-color: #4f1a1a;
+  border: 1px solid #a13535;
+  color: #ffe3e3;
+  padding: 0.85rem 1rem;
+  border-radius: 6px;
+}
+
+.hidden {
+  display: none;
+}

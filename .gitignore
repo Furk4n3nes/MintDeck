@@ -1,0 +1,14 @@
+# Rust / Cargo / Tauri build outputs (Cargo.lock is intentionally tracked for reproducibility)
+/src-tauri/target/
+/src-tauri/gen/schemas/
+
+# Editor / OS artifacts
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Local runtime/test artifacts if ever placed in repo root
+*.db
+*.db-wal
+*.db-shm

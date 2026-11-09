@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MintDeck</title>
+  <link rel="stylesheet" href="css/main.css" />
+</head>
+<body class="theme-dark">
+  <header class="app-header">
+    <div>
+      <h1 id="app-title">MintDeck</h1>
+      <p id="app-phase" class="subtitle">Initializing foundation...</p>
+    </div>
+    <span id="ipc-badge" class="badge badge-pending">Connecting IPC</span>
+  </header>
+
+  <main class="container">
+    <section id="error-banner" class="error-banner hidden" role="alert"></section>
+
+    <section class="card" aria-labelledby="env-heading">
+      <h2 id="env-heading">Application &amp; Environment</h2>
+      <dl class="kv-grid">
+        <dt>Version</dt><dd id="info-version">—</dd>
+        <dt>Operating System</dt><dd id="info-os">—</dd>
+        <dt>Architecture</dt><dd id="info-arch">—</dd>
+        <dt>Desktop</dt><dd id="info-desktop">—</dd>
+        <dt>Session Type</dt><dd id="info-session">—</dd>
+      </dl>
+    </section>
+
+    <section class="card" aria-labelledby="db-heading">
+      <h2 id="db-heading">SQLite Foundation Status</h2>
+      <dl class="kv-grid">
+        <dt>Database Ready</dt><dd id="db-ready">—</dd>
+        <dt>Journal Mode</dt><dd id="db-journal">—</dd>
+        <dt>Foreign Keys</dt><dd id="db-fk">—</dd>
+        <dt>Synchronous</dt><dd id="db-sync">—</dd>
+        <dt>Busy Timeout</dt><dd id="db-timeout">—</dd>
+        <dt>Schema Version</dt><dd id="db-version">—</dd>
+      </dl>
+    </section>
+
+    <section class="card" aria-labelledby="cfg-heading">
+      <h2 id="cfg-heading">Loaded Configuration</h2>
+      <dl class="kv-grid">
+        <dt>Language</dt><dd id="cfg-lang">—</dd>
+        <dt>Theme</dt><dd id="cfg-theme">—</dd>
+        <dt>Configured Port</dt><dd id="cfg-port">—</dd>
+        <dt>Network Interface</dt><dd id="cfg-iface">—</dd>
+        <dt>Monitoring Enabled</dt><dd id="cfg-monitoring">—</dd>
+      </dl>
+    </section>
+  </main>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
