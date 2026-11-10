@@ -93,6 +93,19 @@ body.theme-light .card {
   font-size: 1.05rem;
 }
 
+.card-active {
+  border-color: #3da66d;
+  box-shadow: 0 0 0 1px #3da66d;
+}
+
+.status-muted {
+  color: #f0c36d;
+}
+
+body.theme-light .status-muted {
+  color: #8a5a00;
+}
+
 .kv-grid {
   display: grid;
   grid-template-columns: 180px 1fr;

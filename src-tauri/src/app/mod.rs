@@ -1,6 +1,7 @@
 //! Application core coordination, state ownership, and startup lifecycle.
 
 pub mod commands;
+pub mod lifecycle;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,6 +9,7 @@ use std::sync::RwLock;
 
 use serde::Serialize;
 
+use crate::app::lifecycle::{LifecycleCoordinator, ShutdownReport, WindowCloseDecision};
 use crate::database::Database;
 use crate::error::{AppError, AppResult};
 use crate::settings::{self, AppSettings};
@@ -36,6 +38,15 @@ pub struct FoundationHealth {
     pub settings_loaded: bool,
 }
 
+/// Honest Phase 2 server status snapshot (embedded HTTPS/WSS server is Phase 3).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ServerStatusInfo {
+    pub status: &'static str,
+    pub display_text: &'static str,
+    pub configured_port: u16,
+    pub configured_interface: String,
+}
+
 /// Event payload emitted on `app://ready` after the frontend registers its listeners.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct AppReadyEvent {
@@ -58,6 +69,7 @@ pub struct AppState {
     database: Database,
     settings: RwLock<AppSettings>,
     frontend_ready_emitted: AtomicBool,
+    lifecycle: LifecycleCoordinator,
 }
 
 impl AppState {
@@ -79,7 +91,7 @@ impl AppState {
         let info = AppInfo {
             name: "MintDeck",
             version: env!("CARGO_PKG_VERSION"),
-            phase: "Phase 1 – Application Foundation",
+            phase: "Phase 2 – Application Lifecycle and System Tray",
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
             desktop_environment: std::env::var("XDG_CURRENT_DESKTOP")
@@ -93,7 +105,24 @@ impl AppState {
             database,
             settings: RwLock::new(loaded_settings),
             frontend_ready_emitted: AtomicBool::new(false),
+            lifecycle: LifecycleCoordinator::new(),
         })
+    }
+
+    pub fn lifecycle(&self) -> &LifecycleCoordinator {
+        &self.lifecycle
+    }
+
+    pub fn window_close_decision(&self) -> WindowCloseDecision {
+        self.lifecycle.window_close_decision()
+    }
+
+    /// Executes the idempotent controlled shutdown sequence, running all
+    /// registered service hooks first and finishing with a synchronized SQLite
+    /// `PRAGMA wal_checkpoint(TRUNCATE)`.
+    pub fn shutdown(&self) -> ShutdownReport {
+        self.lifecycle
+            .execute_shutdown(|| self.database.checkpoint_wal().map(|_| ()))
     }
 
     pub fn info(&self) -> &AppInfo {
@@ -119,6 +148,17 @@ impl AppState {
             database_schema_version: self.database.schema_version(),
             settings_loaded: self.settings.read().is_ok(),
         }
+    }
+
+    /// Returns honest embedded server status for Phase 2 (no fake running state).
+    pub fn server_status(&self) -> AppResult<ServerStatusInfo> {
+        let cfg = self.settings()?;
+        Ok(ServerStatusInfo {
+            status: "not_started",
+            display_text: "Sunucu: Henüz başlatılmadı (Phase 3)",
+            configured_port: cfg.server_port,
+            configured_interface: cfg.network_interface,
+        })
     }
 
     /// Atomically marks the frontend as ready and returns `(should_emit, payload)`.
@@ -175,6 +215,11 @@ mod tests {
 
         let cfg = state.settings().expect("settings");
         assert_eq!(cfg, AppSettings::default());
+
+        let srv = state.server_status().expect("server status");
+        assert_eq!(srv.status, "not_started");
+        assert_eq!(srv.display_text, "Sunucu: Henüz başlatılmadı (Phase 3)");
+        assert_eq!(srv.configured_port, 8765);
 
         drop(state);
         let _ = fs::remove_dir_all(&dir);

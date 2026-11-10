@@ -10,7 +10,7 @@
   <header class="app-header">
     <div>
       <h1 id="app-title">MintDeck</h1>
-      <p id="app-phase" class="subtitle">Initializing foundation...</p>
+      <p id="app-phase" class="subtitle">Initializing...</p>
     </div>
     <span id="ipc-badge" class="badge badge-pending">Connecting IPC</span>
   </header>
@@ -18,7 +18,7 @@
   <main class="container">
     <section id="error-banner" class="error-banner hidden" role="alert"></section>
 
-    <section class="card" aria-labelledby="env-heading">
+    <section id="section-dashboard" class="card" aria-labelledby="env-heading">
       <h2 id="env-heading">Application &amp; Environment</h2>
       <dl class="kv-grid">
         <dt>Version</dt><dd id="info-version">—</dd>
@@ -26,6 +26,15 @@
         <dt>Architecture</dt><dd id="info-arch">—</dd>
         <dt>Desktop</dt><dd id="info-desktop">—</dd>
         <dt>Session Type</dt><dd id="info-session">—</dd>
+      </dl>
+    </section>
+
+    <section id="section-server-status" class="card" aria-labelledby="server-heading">
+      <h2 id="server-heading">Server Status</h2>
+      <dl class="kv-grid">
+        <dt>Status</dt><dd id="srv-status" class="status-muted">—</dd>
+        <dt>Configured Port</dt><dd id="srv-port">—</dd>
+        <dt>Configured Interface</dt><dd id="srv-iface">—</dd>
       </dl>
     </section>
 
@@ -41,8 +50,8 @@
       </dl>
     </section>
 
-    <section class="card" aria-labelledby="cfg-heading">
-      <h2 id="cfg-heading">Loaded Configuration</h2>
+    <section id="section-settings" class="card" aria-labelledby="cfg-heading">
+      <h2 id="cfg-heading">Settings</h2>
       <dl class="kv-grid">
         <dt>Language</dt><dd id="cfg-lang">—</dd>
         <dt>Theme</dt><dd id="cfg-theme">—</dd>

@@ -6,7 +6,7 @@
 use tauri::{Emitter, State, WebviewWindow};
 use tracing::{debug, error, info};
 
-use crate::app::{AppInfo, AppState, FoundationHealth, FrontendReadyAck};
+use crate::app::{AppInfo, AppState, FoundationHealth, FrontendReadyAck, ServerStatusInfo};
 use crate::error::{AppError, IpcError};
 use crate::settings::AppSettings;
 
@@ -95,4 +95,21 @@ pub fn get_foundation_health(state: State<'_, AppState>) -> Result<FoundationHea
         "IPC get_foundation_health succeeded"
     );
     Ok(health)
+}
+
+/// Returns honest Phase 2 embedded server status (not started until Phase 3).
+#[tauri::command]
+pub fn get_server_status(state: State<'_, AppState>) -> Result<ServerStatusInfo, IpcError> {
+    let status = state.server_status().map_err(|err| {
+        error!(error = %err, "Failed to read server status via IPC");
+        IpcError::from(err)
+    })?;
+
+    info!(
+        status = status.status,
+        configured_port = status.configured_port,
+        configured_interface = %status.configured_interface,
+        "IPC get_server_status succeeded"
+    );
+    Ok(status)
 }

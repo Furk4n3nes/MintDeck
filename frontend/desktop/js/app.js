@@ -33,16 +33,38 @@
     document.body.className = theme === "light" ? "theme-light" : "theme-dark";
   }
 
+  function navigateToSection(section) {
+    var sectionMap = {
+      "dashboard": "section-dashboard",
+      "server-status": "section-server-status",
+      "settings": "section-settings"
+    };
+
+    var targetId = sectionMap[section] || "section-dashboard";
+    var cards = document.querySelectorAll(".card");
+    for (var i = 0; i < cards.length; i++) {
+      cards[i].classList.remove("card-active");
+    }
+
+    var target = document.getElementById(targetId);
+    if (target) {
+      target.classList.add("card-active");
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
   async function fetchFoundationData(invoke) {
     var results = await Promise.all([
       invoke("get_app_info"),
       invoke("get_foundation_health"),
-      invoke("get_settings")
+      invoke("get_settings"),
+      invoke("get_server_status")
     ]);
 
     var info = results[0];
     var health = results[1];
     var settings = results[2];
+    var serverStatus = results[3];
 
     setText("app-title", info.name);
     setText("app-phase", info.phase);
@@ -51,6 +73,10 @@
     setText("info-arch", info.arch);
     setText("info-desktop", info.desktop_environment);
     setText("info-session", info.session_type);
+
+    setText("srv-status", serverStatus.display_text);
+    setText("srv-port", serverStatus.configured_port);
+    setText("srv-iface", serverStatus.configured_interface);
 
     setText("db-ready", health.database_ready ? "Yes" : "No");
     setText("db-journal", health.database_journal_mode.toUpperCase());
@@ -80,8 +106,15 @@
     var readyHandled = false;
 
     try {
-      // 1. Register event listener BEFORE notifying Rust backend.
-      var unlisten = await eventApi.listen("app://ready", async function (event) {
+      // Subscribe to tray navigation events (uses existing core:event:allow-listen).
+      await eventApi.listen("app://navigate", function (event) {
+        if (event && event.payload && event.payload.section) {
+          navigateToSection(event.payload.section);
+        }
+      });
+
+      // 1. Register app://ready listener BEFORE notifying Rust backend.
+      var unlisten = await eventApi.listen("app://ready", async function () {
         if (readyHandled) {
           return;
         }
