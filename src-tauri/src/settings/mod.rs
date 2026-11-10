@@ -189,6 +189,35 @@ pub fn load_or_initialize(db: &Database) -> AppResult<AppSettings> {
     Ok(settings)
 }
 
+/// Validates and persists a new `network_interface` setting (`"auto"` or a
+/// specific Linux interface name) into SQLite.
+pub fn persist_network_interface(db: &Database, interface_name: &str) -> AppResult<String> {
+    let trimmed = interface_name.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || trimmed.chars().any(|c| c.is_control() || c == '/')
+    {
+        return Err(AppError::Validation(
+            "network_interface must be 1..=64 printable characters without '/'".to_string(),
+        ));
+    }
+
+    let now_ms = utc_now_ms()?;
+    db.with_connection(|conn| {
+        settings_repository::upsert(
+            conn,
+            &SettingRecord {
+                key: KEY_NETWORK_INTERFACE.to_string(),
+                value: trimmed.to_string(),
+                value_type: "string".to_string(),
+                updated_at: now_ms,
+            },
+        )
+    })?;
+
+    Ok(trimmed.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

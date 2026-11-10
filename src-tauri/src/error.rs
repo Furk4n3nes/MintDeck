@@ -26,6 +26,12 @@ pub enum AppError {
     #[error("logging initialization error: {0}")]
     Logging(String),
 
+    #[error("security error: {0}")]
+    Security(String),
+
+    #[error("network error: {0}")]
+    Network(String),
+
     #[error("runtime error: {0}")]
     Runtime(String),
 }
@@ -65,6 +71,14 @@ impl From<&AppError> for IpcError {
             AppError::Logging(_) => Self {
                 code: "LOGGING_ERROR",
                 message: "Logging subsystem initialization failed.".to_string(),
+            },
+            AppError::Security(_) => Self {
+                code: "SECURITY_ERROR",
+                message: "A local certificate or security subsystem error occurred.".to_string(),
+            },
+            AppError::Network(msg) => Self {
+                code: "NETWORK_ERROR",
+                message: msg.clone(),
             },
             AppError::Runtime(_) => Self {
                 code: "RUNTIME_ERROR",

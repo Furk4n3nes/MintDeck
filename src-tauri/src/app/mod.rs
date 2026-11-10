@@ -1,17 +1,22 @@
-//! Application core coordination, state ownership, and startup lifecycle.
+//! Application core coordination, state ownership, and startup/shutdown lifecycle.
 
 pub mod commands;
 pub mod lifecycle;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use serde::Serialize;
+use tauri::{AppHandle, Manager};
+use tokio_util::sync::CancellationToken;
+use tracing::{error, info};
 
 use crate::app::lifecycle::{LifecycleCoordinator, ShutdownReport, WindowCloseDecision};
 use crate::database::Database;
 use crate::error::{AppError, AppResult};
+use crate::security::pki::{self, CaCertificateInfo};
+use crate::server::{ServerManager, ServerStatusSnapshot};
 use crate::settings::{self, AppSettings};
 
 /// Static and runtime environment metadata exposed to the local desktop frontend.
@@ -26,7 +31,7 @@ pub struct AppInfo {
     pub session_type: String,
 }
 
-/// Phase 1 foundation health snapshot (database + configuration readiness).
+/// Foundation health snapshot (database + configuration readiness).
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct FoundationHealth {
     pub database_ready: bool,
@@ -36,15 +41,6 @@ pub struct FoundationHealth {
     pub database_busy_timeout_ms: i64,
     pub database_schema_version: u32,
     pub settings_loaded: bool,
-}
-
-/// Honest Phase 2 server status snapshot (embedded HTTPS/WSS server is Phase 3).
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct ServerStatusInfo {
-    pub status: &'static str,
-    pub display_text: &'static str,
-    pub configured_port: u16,
-    pub configured_interface: String,
 }
 
 /// Event payload emitted on `app://ready` after the frontend registers its listeners.
@@ -66,32 +62,41 @@ pub struct FrontendReadyAck {
 /// Central shared application state managed by Tauri.
 pub struct AppState {
     info: AppInfo,
-    database: Database,
+    database: Arc<Database>,
     settings: RwLock<AppSettings>,
     frontend_ready_emitted: AtomicBool,
-    lifecycle: LifecycleCoordinator,
+    lifecycle: Arc<LifecycleCoordinator>,
+    server: Arc<ServerManager>,
+    background_shutdown: CancellationToken,
 }
 
 impl AppState {
-    /// Initializes SQLite at the XDG Base Directory path and loads validated settings.
+    /// Initializes SQLite at the XDG Base Directory path, loads validated
+    /// settings, and prepares the Local CA + embedded server manager.
     pub fn initialize() -> AppResult<Self> {
         let database = Database::initialize_default()?;
-        Self::from_database(database)
+        let certs_dir = pki::resolve_certs_dir()?;
+        Self::from_database(database, certs_dir)
     }
 
-    /// Initializes SQLite at an explicit path (used by automated tests).
+    /// Initializes SQLite at an explicit path with a sibling `certs/` directory
+    /// (used by automated tests).
     pub fn initialize_at(db_path: PathBuf) -> AppResult<Self> {
+        let certs_dir = db_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join(pki::CERTS_DIR_NAME);
         let database = Database::initialize_at(db_path)?;
-        Self::from_database(database)
+        Self::from_database(database, certs_dir)
     }
 
-    fn from_database(database: Database) -> AppResult<Self> {
+    fn from_database(database: Database, certs_dir: PathBuf) -> AppResult<Self> {
         let loaded_settings = settings::load_or_initialize(&database)?;
 
         let info = AppInfo {
             name: "MintDeck",
             version: env!("CARGO_PKG_VERSION"),
-            phase: "Phase 2 – Application Lifecycle and System Tray",
+            phase: "Phase 3 – Embedded HTTPS/WSS Server, Local CA TLS, and Network Foundation",
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
             desktop_environment: std::env::var("XDG_CURRENT_DESKTOP")
@@ -100,12 +105,20 @@ impl AppState {
                 .unwrap_or_else(|_| "unknown".to_string()),
         };
 
+        let server = Arc::new(ServerManager::new(
+            certs_dir,
+            loaded_settings.server_port,
+            loaded_settings.network_interface.clone(),
+        ));
+
         Ok(Self {
             info,
-            database,
+            database: Arc::new(database),
             settings: RwLock::new(loaded_settings),
             frontend_ready_emitted: AtomicBool::new(false),
-            lifecycle: LifecycleCoordinator::new(),
+            lifecycle: Arc::new(LifecycleCoordinator::new()),
+            server,
+            background_shutdown: CancellationToken::new(),
         })
     }
 
@@ -113,14 +126,30 @@ impl AppState {
         &self.lifecycle
     }
 
+    pub fn lifecycle_arc(&self) -> Arc<LifecycleCoordinator> {
+        Arc::clone(&self.lifecycle)
+    }
+
+    pub fn database_arc(&self) -> Arc<Database> {
+        Arc::clone(&self.database)
+    }
+
+    pub fn server(&self) -> Arc<ServerManager> {
+        Arc::clone(&self.server)
+    }
+
+    pub fn background_shutdown(&self) -> CancellationToken {
+        self.background_shutdown.clone()
+    }
+
     pub fn window_close_decision(&self) -> WindowCloseDecision {
         self.lifecycle.window_close_decision()
     }
 
-    /// Executes the idempotent controlled shutdown sequence, running all
-    /// registered service hooks first and finishing with a synchronized SQLite
-    /// `PRAGMA wal_checkpoint(TRUNCATE)`.
+    /// Synchronous fallback shutdown sequence (used by tests and `RunEvent::Exit`
+    /// if the non-blocking async shutdown did not already finish).
     pub fn shutdown(&self) -> ShutdownReport {
+        self.background_shutdown.cancel();
         self.lifecycle
             .execute_shutdown(|| self.database.checkpoint_wal().map(|_| ()))
     }
@@ -137,6 +166,18 @@ impl AppState {
         Ok(guard.clone())
     }
 
+    /// Persists a newly selected `network_interface` to SQLite and updates the
+    /// in-memory settings snapshot.
+    pub fn update_network_interface(&self, interface_name: &str) -> AppResult<AppSettings> {
+        let validated = settings::persist_network_interface(&self.database, interface_name)?;
+        let mut guard = self
+            .settings
+            .write()
+            .map_err(|_| AppError::Runtime("settings lock was poisoned".to_string()))?;
+        guard.network_interface = validated;
+        Ok(guard.clone())
+    }
+
     pub fn foundation_health(&self) -> FoundationHealth {
         let pragmas = self.database.pragma_status();
         FoundationHealth {
@@ -150,15 +191,14 @@ impl AppState {
         }
     }
 
-    /// Returns honest embedded server status for Phase 2 (no fake running state).
-    pub fn server_status(&self) -> AppResult<ServerStatusInfo> {
-        let cfg = self.settings()?;
-        Ok(ServerStatusInfo {
-            status: "not_started",
-            display_text: "Sunucu: Henüz başlatılmadı (Phase 3)",
-            configured_port: cfg.server_port,
-            configured_interface: cfg.network_interface,
-        })
+    /// Returns the real-time embedded HTTPS/WSS server status snapshot.
+    pub fn server_status(&self) -> ServerStatusSnapshot {
+        self.server.status_snapshot()
+    }
+
+    /// Returns public metadata (SHA-256 fingerprint, validity dates) for the Local Root CA.
+    pub fn ca_certificate_info(&self) -> AppResult<CaCertificateInfo> {
+        self.server.ca_info()
     }
 
     /// Atomically marks the frontend as ready and returns `(should_emit, payload)`.
@@ -175,11 +215,58 @@ impl AppState {
     }
 }
 
+/// Initiates the non-blocking, idempotent asynchronous shutdown sequence.
+///
+/// Guarantees:
+/// - Never blocks the Tauri UI/event thread.
+/// - Repeated or concurrent Quit / `SIGTERM` / `SIGINT` triggers execute once.
+/// - Stops the embedded HTTPS/WSS server and releases its TCP socket **before**
+///   running `PRAGMA wal_checkpoint(TRUNCATE)` on a blocking worker thread.
+/// - Calls `app_handle.exit(0)` only after `LifecycleCoordinator` reaches
+///   `Terminated`.
+pub fn request_async_shutdown(app_handle: AppHandle, reason: &'static str) {
+    let state = app_handle.state::<AppState>();
+    if !state.lifecycle().try_begin_shutdown() {
+        info!(
+            reason,
+            "Shutdown already in progress; ignoring duplicate trigger"
+        );
+        return;
+    }
+
+    info!(reason, "Beginning non-blocking async controlled shutdown");
+    state.background_shutdown().cancel();
+
+    let server = state.server();
+    let lifecycle = state.lifecycle_arc();
+    let database = state.database_arc();
+
+    tauri::async_runtime::spawn(async move {
+        // 1. Stop embedded HTTPS/WSS server, close WebSockets, and release port.
+        server.stop().await;
+
+        // 2. Run remaining synchronous shutdown hooks + SQLite WAL checkpoint
+        //    off the async runtime.
+        let ckpt_res = tokio::task::spawn_blocking(move || {
+            lifecycle.complete_shutdown(|| database.checkpoint_wal().map(|_| ()))
+        })
+        .await;
+
+        if let Err(err) = ckpt_res {
+            error!(error = %err, "Blocking shutdown finalization task panicked");
+        }
+
+        // 3. Lifecycle is now Terminated; allow Tauri event loop to exit cleanly.
+        app_handle.exit(0);
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::database::connection::{open_connection, DATABASE_FILE_NAME};
     use crate::error::IpcError;
+    use crate::server::ServerStatus;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -216,9 +303,8 @@ mod tests {
         let cfg = state.settings().expect("settings");
         assert_eq!(cfg, AppSettings::default());
 
-        let srv = state.server_status().expect("server status");
-        assert_eq!(srv.status, "not_started");
-        assert_eq!(srv.display_text, "Sunucu: Henüz başlatılmadı (Phase 3)");
+        let srv = state.server_status();
+        assert_eq!(srv.status, ServerStatus::Stopped);
         assert_eq!(srv.configured_port, 8765);
 
         drop(state);

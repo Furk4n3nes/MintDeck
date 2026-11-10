@@ -1,4 +1,7 @@
-//! Security, Local CA TLS, pairing, authentication, and authorization module.
+//! Security and Local CA PKI module.
 //!
-//! Reserved for Phase 3 (Local CA TLS) and Phase 7 (Device Pairing and Authentication).
-//! No placeholder functionality is implemented in Phase 1.
+//! Phase 3 implements the Locally Managed Certificate Authority (ECDSA P-256 +
+//! SHA-256), leaf server certificate lifecycle, and secure `ca.crt` export.
+//! Device pairing, `claim_secret`, and token authentication belong to Phase 7.
+
+pub mod pki;

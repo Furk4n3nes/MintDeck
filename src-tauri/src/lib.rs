@@ -1,7 +1,7 @@
 //! MintDeck Rust application core library.
 //!
 //! Modular monolith layout aligned with `docs/ARCHITECTURE.md` and
-//! `docs/DEVELOPMENT_ROADMAP.md` Phase 2.
+//! `docs/DEVELOPMENT_ROADMAP.md` Phase 3.
 
 pub mod actions;
 pub mod app;
@@ -17,32 +17,53 @@ pub mod server;
 pub mod settings;
 pub mod tray;
 
-use tauri::{Manager, RunEvent, WindowEvent};
-use tracing::{error, info};
+use std::time::Duration;
+
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
+use tracing::{error, info, warn};
 
 use crate::app::lifecycle::WindowCloseDecision;
 use crate::app::AppState;
 use crate::error::{AppError, AppResult};
+use crate::server::{network, ServerStatus};
 
-/// Initializes logging, SQLite, settings, system tray, and runs the Tauri v2
-/// desktop event loop with close-to-tray and idempotent controlled shutdown.
+/// Interval for lightweight IPv4 interface change / loss detection.
+const INTERFACE_WATCH_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Initializes logging, SQLite, settings, Local CA, embedded HTTPS/WSS server,
+/// system tray, Unix signal handlers, and runs the Tauri v2 desktop event loop.
 pub fn run() -> AppResult<()> {
     logging::init_logging()?;
 
     info!(
         version = env!("CARGO_PKG_VERSION"),
-        "Starting MintDeck (Phase 2 – Application Lifecycle and System Tray)"
+        "Starting MintDeck (Phase 3 – Embedded HTTPS/WSS Server, Local CA TLS, and Network Foundation)"
     );
 
     let app_state = AppState::initialize()?;
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
         .setup(|app| {
             tray::init_tray(app).map_err(|err| {
                 error!(error = %err, "System tray initialization failed");
                 Box::new(err) as Box<dyn std::error::Error>
             })?;
+
+            let handle = app.handle().clone();
+            let state = app.state::<AppState>();
+
+            // Ensure Local Root CA exists eagerly so the desktop UI can display
+            // its SHA-256 fingerprint even when no LAN interface is currently up.
+            if let Err(err) = state.server().ensure_ca_initialized() {
+                error!(error = %err, "Local Root CA initialization failed");
+            }
+
+            spawn_server_startup(handle.clone());
+            spawn_unix_signal_watcher(handle.clone());
+            spawn_interface_watcher(handle);
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -72,6 +93,10 @@ pub fn run() -> AppResult<()> {
             app::commands::get_settings,
             app::commands::get_foundation_health,
             app::commands::get_server_status,
+            app::commands::list_network_interfaces,
+            app::commands::select_network_interface,
+            app::commands::get_ca_certificate_info,
+            app::commands::export_ca_certificate,
         ])
         .build(tauri::generate_context!())
         .map_err(|err| AppError::Runtime(format!("failed to build Tauri application: {err}")))?;
@@ -79,18 +104,139 @@ pub fn run() -> AppResult<()> {
     app.run(|app_handle, event| match event {
         RunEvent::ExitRequested { api, .. } => {
             let state = app_handle.state::<AppState>();
-            if !state.lifecycle().is_shutting_down() {
+            if !state.lifecycle().is_terminated() {
                 api.prevent_exit();
-                info!("Prevented background process exit while hidden in system tray");
+                if !state.lifecycle().is_shutting_down() {
+                    info!("Prevented background process exit while hidden in system tray");
+                }
             }
         }
         RunEvent::Exit => {
             let state = app_handle.state::<AppState>();
-            let _ = state.shutdown();
+            if !state.lifecycle().is_terminated() {
+                let _ = state.shutdown();
+            }
             info!("MintDeck process exiting cleanly");
         }
         _ => {}
     });
 
     Ok(())
+}
+
+fn spawn_server_startup(app_handle: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let state = app_handle.state::<AppState>();
+        let cfg = match state.settings() {
+            Ok(c) => c,
+            Err(err) => {
+                error!(error = %err, "Cannot start embedded server: failed to load settings");
+                return;
+            }
+        };
+
+        let server = state.server();
+        let snapshot = server
+            .start_with_discovery(cfg.server_port, &cfg.network_interface)
+            .await;
+
+        let _ = app_handle.emit("server://status-changed", &snapshot);
+    });
+}
+
+#[cfg(unix)]
+fn spawn_unix_signal_watcher(app_handle: AppHandle) {
+    let shutdown_token = app_handle.state::<AppState>().background_shutdown();
+
+    tauri::async_runtime::spawn(async move {
+        use tokio::signal::unix::{signal, SignalKind};
+
+        let mut sigterm = match signal(SignalKind::terminate()) {
+            Ok(s) => s,
+            Err(err) => {
+                warn!(error = %err, "Failed to register SIGTERM handler");
+                return;
+            }
+        };
+        let mut sigint = match signal(SignalKind::interrupt()) {
+            Ok(s) => s,
+            Err(err) => {
+                warn!(error = %err, "Failed to register SIGINT handler");
+                return;
+            }
+        };
+
+        tokio::select! {
+            _ = shutdown_token.cancelled() => {}
+            _ = sigterm.recv() => {
+                info!("Received SIGTERM; initiating controlled shutdown");
+                app::request_async_shutdown(app_handle, "sigterm");
+            }
+            _ = sigint.recv() => {
+                info!("Received SIGINT; initiating controlled shutdown");
+                app::request_async_shutdown(app_handle, "sigint");
+            }
+        }
+    });
+}
+
+#[cfg(not(unix))]
+fn spawn_unix_signal_watcher(_app_handle: AppHandle) {}
+
+fn spawn_interface_watcher(app_handle: AppHandle) {
+    let shutdown_token = app_handle.state::<AppState>().background_shutdown();
+
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(INTERFACE_WATCH_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // First tick fires immediately; skip so initial startup handles binding.
+        interval.tick().await;
+
+        loop {
+            tokio::select! {
+                _ = shutdown_token.cancelled() => {
+                    break;
+                }
+                _ = interval.tick() => {
+                    let state = app_handle.state::<AppState>();
+                    if state.lifecycle().is_shutting_down() {
+                        break;
+                    }
+
+                    let cfg = match state.settings() {
+                        Ok(c) => c,
+                        Err(_) => continue,
+                    };
+                    let server = state.server();
+                    let current_status = server.status_snapshot().status;
+                    let active = server.active_binding().await;
+
+                    let discovered = match network::discover_ipv4_interfaces() {
+                        Ok(list) => list,
+                        Err(_) => continue,
+                    };
+
+                    let needs_rebind = match active {
+                        Some((ref iface_name, bound_ip, _)) => {
+                            !discovered
+                                .iter()
+                                .any(|d| d.name == *iface_name && d.ipv4 == bound_ip)
+                        }
+                        None => matches!(
+                            current_status,
+                            ServerStatus::InterfaceUnavailable | ServerStatus::SelectionRequired
+                        ) && !discovered.is_empty(),
+                    };
+
+                    if needs_rebind {
+                        info!("Detected IPv4 interface change; refreshing embedded server binding");
+                        let snapshot = server
+                            .start_from_candidates(&discovered, cfg.server_port, &cfg.network_interface)
+                            .await;
+                        let _ = app_handle.emit("server://status-changed", &snapshot);
+                    }
+                }
+            }
+        }
+    });
 }

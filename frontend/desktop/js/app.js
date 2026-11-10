@@ -21,6 +21,21 @@
     }
   }
 
+  function clearError() {
+    var banner = document.getElementById("error-banner");
+    if (banner) {
+      banner.classList.add("hidden");
+    }
+  }
+
+  function showInfo(message) {
+    var banner = document.getElementById("info-banner");
+    if (banner) {
+      banner.textContent = message;
+      banner.classList.remove("hidden");
+    }
+  }
+
   function setConnectedBadge(label) {
     var badge = document.getElementById("ipc-badge");
     if (badge) {
@@ -31,6 +46,16 @@
 
   function applyTheme(theme) {
     document.body.className = theme === "light" ? "theme-light" : "theme-dark";
+  }
+
+  function formatError(err) {
+    if (err && err.code && err.message) {
+      return err.code + ": " + err.message;
+    }
+    if (err && err.message) {
+      return err.message;
+    }
+    return String(err);
   }
 
   function navigateToSection(section) {
@@ -53,18 +78,113 @@
     }
   }
 
+  function renderServerStatus(serverStatus) {
+    if (!serverStatus) {
+      return;
+    }
+    var statusEl = document.getElementById("srv-status");
+    if (statusEl) {
+      statusEl.textContent = serverStatus.display_text || serverStatus.status_code;
+      if (serverStatus.status_code === "running") {
+        statusEl.className = "status-ok";
+      } else if (
+        serverStatus.status_code === "bind_failed" ||
+        serverStatus.status_code === "interface_unavailable"
+      ) {
+        statusEl.className = "status-error";
+      } else {
+        statusEl.className = "status-muted";
+      }
+    }
+
+    var bindText = serverStatus.bound_ip
+      ? serverStatus.bound_ip + ":" + serverStatus.configured_port
+      : "Not bound";
+    setText("srv-bind", bindText);
+    setText("srv-active-iface", serverStatus.bound_interface || "—");
+    setText("srv-port", serverStatus.configured_port);
+    setText("srv-url", serverStatus.dashboard_url || "Unavailable");
+    setText("cfg-iface", serverStatus.configured_interface || "auto");
+
+    var errEl = document.getElementById("srv-error");
+    if (errEl) {
+      if (serverStatus.last_error) {
+        errEl.textContent = serverStatus.last_error;
+        errEl.classList.remove("hidden");
+      } else {
+        errEl.textContent = "";
+        errEl.classList.add("hidden");
+      }
+    }
+  }
+
+  function renderCaInfo(caInfo) {
+    if (!caInfo) {
+      return;
+    }
+    setText("ca-algo", caInfo.algorithm);
+    setText("ca-subject", caInfo.subject);
+    setText("ca-sha256", caInfo.sha256_fingerprint);
+    setText("ca-not-before", caInfo.not_before_utc);
+    setText("ca-not-after", caInfo.not_after_utc);
+  }
+
+  function populateInterfaces(interfaces, selectedValue) {
+    var select = document.getElementById("iface-select");
+    if (!select) {
+      return;
+    }
+    select.innerHTML = "";
+
+    var autoOpt = document.createElement("option");
+    autoOpt.value = "auto";
+    autoOpt.textContent = "Auto (single physical IPv4)";
+    select.appendChild(autoOpt);
+
+    var foundSelected = selectedValue === "auto";
+    for (var i = 0; i < interfaces.length; i++) {
+      var item = interfaces[i];
+      var opt = document.createElement("option");
+      opt.value = item.name;
+      var kindTag = item.kind === "physical" ? "physical" : "virtual/other";
+      opt.textContent = item.name + " (" + item.ipv4 + ", " + kindTag + ")";
+      select.appendChild(opt);
+      if (item.name === selectedValue) {
+        foundSelected = true;
+      }
+    }
+
+    if (selectedValue && !foundSelected) {
+      var missingOpt = document.createElement("option");
+      missingOpt.value = selectedValue;
+      missingOpt.textContent = selectedValue + " (currently unavailable)";
+      select.appendChild(missingOpt);
+    }
+
+    select.value = selectedValue || "auto";
+  }
+
+  async function refreshInterfaces(invoke, configuredInterface) {
+    var interfaces = await invoke("list_network_interfaces");
+    populateInterfaces(interfaces || [], configuredInterface);
+  }
+
   async function fetchFoundationData(invoke) {
     var results = await Promise.all([
       invoke("get_app_info"),
       invoke("get_foundation_health"),
       invoke("get_settings"),
-      invoke("get_server_status")
+      invoke("get_server_status"),
+      invoke("list_network_interfaces"),
+      invoke("get_ca_certificate_info")
     ]);
 
     var info = results[0];
     var health = results[1];
     var settings = results[2];
     var serverStatus = results[3];
+    var interfaces = results[4];
+    var caInfo = results[5];
 
     setText("app-title", info.name);
     setText("app-phase", info.phase);
@@ -74,9 +194,9 @@
     setText("info-desktop", info.desktop_environment);
     setText("info-session", info.session_type);
 
-    setText("srv-status", serverStatus.display_text);
-    setText("srv-port", serverStatus.configured_port);
-    setText("srv-iface", serverStatus.configured_interface);
+    renderServerStatus(serverStatus);
+    populateInterfaces(interfaces || [], settings.network_interface);
+    renderCaInfo(caInfo);
 
     setText("db-ready", health.database_ready ? "Yes" : "No");
     setText("db-journal", health.database_journal_mode.toUpperCase());
@@ -95,6 +215,66 @@
     setConnectedBadge("IPC Connected (app://ready)");
   }
 
+  function wireControls(invoke) {
+    var applyBtn = document.getElementById("btn-apply-iface");
+    var refreshBtn = document.getElementById("btn-refresh-iface");
+    var exportBtn = document.getElementById("btn-export-ca");
+    var selectEl = document.getElementById("iface-select");
+
+    if (applyBtn && selectEl) {
+      applyBtn.addEventListener("click", async function () {
+        applyBtn.disabled = true;
+        clearError();
+        try {
+          var chosen = selectEl.value || "auto";
+          var updated = await invoke("select_network_interface", {
+            interfaceName: chosen
+          });
+          renderServerStatus(updated);
+          showInfo("Network interface updated to '" + chosen + "'.");
+        } catch (err) {
+          showError("Failed to apply network interface (" + formatError(err) + ").");
+        } finally {
+          applyBtn.disabled = false;
+        }
+      });
+    }
+
+    if (refreshBtn && selectEl) {
+      refreshBtn.addEventListener("click", async function () {
+        refreshBtn.disabled = true;
+        clearError();
+        try {
+          await refreshInterfaces(invoke, selectEl.value || "auto");
+        } catch (err) {
+          showError("Failed to refresh interfaces (" + formatError(err) + ").");
+        } finally {
+          refreshBtn.disabled = false;
+        }
+      });
+    }
+
+    if (exportBtn) {
+      exportBtn.addEventListener("click", async function () {
+        exportBtn.disabled = true;
+        clearError();
+        try {
+          var res = await invoke("export_ca_certificate");
+          if (res && res.exported) {
+            setText("ca-export-status", "Exported ca.crt to: " + res.path);
+            showInfo("Public Local Root CA certificate exported to " + res.path);
+          } else {
+            setText("ca-export-status", "CA certificate export cancelled.");
+          }
+        } catch (err) {
+          showError("Failed to export CA certificate (" + formatError(err) + ").");
+        } finally {
+          exportBtn.disabled = false;
+        }
+      });
+    }
+  }
+
   async function bootstrapFoundation() {
     if (!window.__TAURI__ || !window.__TAURI__.core || !window.__TAURI__.event) {
       showError("Tauri IPC bridge is unavailable.");
@@ -105,15 +285,21 @@
     var eventApi = window.__TAURI__.event;
     var readyHandled = false;
 
+    wireControls(invoke);
+
     try {
-      // Subscribe to tray navigation events (uses existing core:event:allow-listen).
       await eventApi.listen("app://navigate", function (event) {
         if (event && event.payload && event.payload.section) {
           navigateToSection(event.payload.section);
         }
       });
 
-      // 1. Register app://ready listener BEFORE notifying Rust backend.
+      await eventApi.listen("server://status-changed", function (event) {
+        if (event && event.payload) {
+          renderServerStatus(event.payload);
+        }
+      });
+
       var unlisten = await eventApi.listen("app://ready", async function () {
         if (readyHandled) {
           return;
@@ -126,12 +312,10 @@
           }
           await fetchFoundationData(invoke);
         } catch (err) {
-          var detail = err && err.message ? err.code + ": " + err.message : String(err);
-          showError("Backend IPC call failed (" + detail + ").");
+          showError("Backend IPC call failed (" + formatError(err) + ").");
         }
       });
 
-      // 2. Notify Rust backend that listeners are registered so it emits app://ready.
       var ack = await invoke("notify_frontend_ready");
       if (ack && ack.already_ready && !readyHandled) {
         readyHandled = true;
@@ -141,8 +325,7 @@
         await fetchFoundationData(invoke);
       }
     } catch (err) {
-      var detail = err && err.message ? err.code + ": " + err.message : String(err);
-      showError("Frontend readiness handshake failed (" + detail + ").");
+      showError("Frontend readiness handshake failed (" + formatError(err) + ").");
     }
   }
 

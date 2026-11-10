@@ -1,9 +1,17 @@
 //! Coordinated, idempotent application lifecycle and shutdown management.
 //!
-//! Designed to stay focused on Phase 2 needs while providing a clean ordered
-//! shutdown entry point that future phases (Phase 3 HTTPS/WSS server &
-//! `SIGTERM`/`SIGINT` handlers, Phase 5 monitoring tasks, Phase 10 in-memory
-//! pending confirmation cancellation) can invoke directly.
+//! Supports non-blocking async shutdown orchestration on Tauri's shared Tokio
+//! runtime without spawning a second runtime or blocking the UI thread:
+//!
+//! 1. Caller (Tray Quit, OS `SIGTERM`/`SIGINT`) invokes [`LifecycleCoordinator::try_begin_shutdown`].
+//!    Only the first caller wins (`Running -> ShuttingDown`); repeated calls are safe no-ops.
+//! 2. Async shutdown task stops the embedded HTTPS/WSS server and active WebSocket tasks,
+//!    waiting for the server task to finish and release the listening socket.
+//! 3. Only after the server has stopped, `tokio::task::spawn_blocking` invokes
+//!    [`LifecycleCoordinator::complete_shutdown`] to run any remaining sync hooks and
+//!    SQLite `PRAGMA wal_checkpoint(TRUNCATE)`, then transitions to `Terminated`.
+//! 4. `app_handle.exit(0)` terminates Tauri; `RunEvent::ExitRequested` prevents premature
+//!    exit while state is `Running` (hidden in tray) or `ShuttingDown` (cleanup in progress).
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
@@ -37,18 +45,18 @@ struct ShutdownHook {
     action: Box<dyn FnOnce() -> AppResult<()> + Send>,
 }
 
-/// Summary returned by [`LifecycleCoordinator::execute_shutdown`].
+/// Summary returned by shutdown completion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShutdownReport {
-    /// `true` if this call actually drove the shutdown sequence; `false` if
-    /// another caller already initiated or completed shutdown.
+    /// `true` if this call actually drove the cleanup sequence; `false` if
+    /// another caller already completed shutdown.
     pub executed: bool,
     pub hooks_succeeded: usize,
     pub hooks_failed: usize,
 }
 
 /// Thread-safe, idempotent shutdown coordinator shared across `AppState`,
-/// tray callbacks, Tauri `RunEvent` handlers, and future async signal handlers.
+/// tray callbacks, Tauri `RunEvent` handlers, and OS signal handlers.
 pub struct LifecycleCoordinator {
     state: AtomicU8,
     shutdown_lock: Mutex<()>,
@@ -82,12 +90,32 @@ impl LifecycleCoordinator {
         self.state.load(Ordering::Acquire) != STATE_RUNNING
     }
 
+    pub fn is_terminated(&self) -> bool {
+        self.state.load(Ordering::Acquire) == STATE_TERMINATED
+    }
+
+    /// Atomically transitions `Running -> ShuttingDown` without blocking.
+    ///
+    /// Returns `true` for the single winning caller that should drive the
+    /// async shutdown sequence, and `false` for all concurrent/repeated calls.
+    pub fn try_begin_shutdown(&self) -> bool {
+        self.state
+            .compare_exchange(
+                STATE_RUNNING,
+                STATE_SHUTTING_DOWN,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
     /// Decides whether closing the main window should hide to tray or allow close.
     pub fn window_close_decision(&self) -> WindowCloseDecision {
         decide_window_close(self.state())
     }
 
-    /// Registers a named shutdown step to run in FIFO order before final termination.
+    /// Registers a named synchronous shutdown step to run in FIFO order before
+    /// final termination (after async services have stopped).
     pub fn register_shutdown_hook<F>(&self, name: &'static str, action: F)
     where
         F: FnOnce() -> AppResult<()> + Send + 'static,
@@ -105,12 +133,42 @@ impl LifecycleCoordinator {
         }
     }
 
-    /// Executes the controlled shutdown sequence at most once.
-    ///
-    /// Concurrent callers wait on `shutdown_lock` until the winning shutdown
-    /// completes so the process never exits prematurely while cleanup is still
-    /// running. A failing hook is logged and never blocks remaining hooks or
-    /// `final_step` (e.g., SQLite WAL checkpoint).
+    /// Executes remaining synchronous hooks and `final_step` (e.g., SQLite WAL
+    /// checkpoint) after async shutdown has begun via [`Self::try_begin_shutdown`],
+    /// then marks the lifecycle `Terminated`.
+    pub fn complete_shutdown<F>(&self, final_step: F) -> ShutdownReport
+    where
+        F: FnOnce() -> AppResult<()>,
+    {
+        let _guard = match self.shutdown_lock.lock() {
+            Ok(g) => g,
+            Err(poisoned) => {
+                warn!("Shutdown lock was poisoned; proceeding with cleanup");
+                poisoned.into_inner()
+            }
+        };
+
+        if self.state.load(Ordering::Acquire) == STATE_TERMINATED {
+            return ShutdownReport {
+                executed: false,
+                hooks_succeeded: 0,
+                hooks_failed: 0,
+            };
+        }
+
+        // Ensure state is at least ShuttingDown if called directly.
+        let _ = self.state.compare_exchange(
+            STATE_RUNNING,
+            STATE_SHUTTING_DOWN,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+
+        self.run_hooks_and_finalize(final_step)
+    }
+
+    /// Synchronous convenience entry point preserved for Phase 2 compatibility
+    /// and unit tests: atomically starts and completes shutdown at most once.
     pub fn execute_shutdown<F>(&self, final_step: F) -> ShutdownReport
     where
         F: FnOnce() -> AppResult<()>,
@@ -140,7 +198,14 @@ impl LifecycleCoordinator {
             };
         }
 
-        info!("Initiating controlled MintDeck shutdown sequence");
+        self.run_hooks_and_finalize(final_step)
+    }
+
+    fn run_hooks_and_finalize<F>(&self, final_step: F) -> ShutdownReport
+    where
+        F: FnOnce() -> AppResult<()>,
+    {
+        info!("Executing MintDeck synchronous shutdown cleanup");
 
         let pending_hooks = match self.hooks.lock() {
             Ok(mut guard) => std::mem::take(&mut *guard),
@@ -230,6 +295,28 @@ mod tests {
     }
 
     #[test]
+    fn try_begin_shutdown_is_atomic_and_non_blocking() {
+        let coordinator = LifecycleCoordinator::new();
+        assert_eq!(coordinator.state(), LifecycleState::Running);
+        assert!(!coordinator.is_terminated());
+
+        assert!(coordinator.try_begin_shutdown());
+        assert_eq!(coordinator.state(), LifecycleState::ShuttingDown);
+        assert!(!coordinator.is_terminated());
+
+        // Repeated calls must return false and never trigger a second shutdown.
+        assert!(!coordinator.try_begin_shutdown());
+
+        let report = coordinator.complete_shutdown(|| Ok(()));
+        assert!(report.executed);
+        assert!(coordinator.is_terminated());
+
+        // Calling complete_shutdown again after Terminated is a safe no-op.
+        let repeat = coordinator.complete_shutdown(|| Ok(()));
+        assert!(!repeat.executed);
+    }
+
+    #[test]
     fn shutdown_hooks_run_in_order_and_failures_do_not_block_remaining_steps() {
         let coordinator = LifecycleCoordinator::new();
         let trace = Arc::new(Mutex::new(Vec::<&'static str>::new()));
@@ -303,7 +390,6 @@ mod tests {
         assert_eq!(counter.load(Ordering::SeqCst), 11);
         assert_eq!(coordinator.state(), LifecycleState::Terminated);
 
-        // A subsequent call after termination is also a safe idempotent no-op.
         let repeat = coordinator.execute_shutdown(|| Ok(()));
         assert!(!repeat.executed);
     }

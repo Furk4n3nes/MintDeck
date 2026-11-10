@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MintDeck LAN Test Dashboard</title>
+  <style type="text/css">
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: #12161b;
+      color: #e6edf3;
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      font-size: 15px;
+      line-height: 1.45;
+    }
+    .wrap {
+      max-width: 640px;
+      margin: 0 auto;
+      padding: 16px;
+    }
+    .header {
+      border-bottom: 1px solid #2b333d;
+      padding-bottom: 12px;
+      margin-bottom: 16px;
+    }
+    .header h1 {
+      margin: 0 0 4px 0;
+      font-size: 20px;
+      color: #7ee787;
+    }
+    .subtitle {
+      margin: 0;
+      font-size: 13px;
+      color: #8b949e;
+    }
+    .card {
+      background-color: #1b222c;
+      border: 1px solid #2b333d;
+      border-radius: 6px;
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+    .card h2 {
+      margin: 0 0 10px 0;
+      font-size: 15px;
+      color: #c9d1d9;
+    }
+    .row {
+      margin-bottom: 8px;
+    }
+    .label {
+      color: #8b949e;
+      display: inline-block;
+      min-width: 120px;
+    }
+    .status-ok {
+      color: #7ee787;
+      font-weight: bold;
+    }
+    .status-warn {
+      color: #f2cc60;
+      font-weight: bold;
+    }
+    .status-err {
+      color: #ff7b72;
+      font-weight: bold;
+    }
+    .btn {
+      display: inline-block;
+      background-color: #238636;
+      color: #ffffff;
+      border: 1px solid #2ea043;
+      border-radius: 5px;
+      padding: 8px 14px;
+      font-size: 14px;
+      margin-right: 8px;
+      margin-top: 6px;
+      cursor: pointer;
+    }
+    .btn-secondary {
+      background-color: #2b333d;
+      border-color: #444c56;
+    }
+    .log-box {
+      background-color: #0d1117;
+      border: 1px solid #2b333d;
+      border-radius: 4px;
+      padding: 10px;
+      font-family: Menlo, Consolas, monospace;
+      font-size: 12px;
+      max-height: 180px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <h1>MintDeck LAN Connection Test</h1>
+      <p class="subtitle">Phase 3 HTTPS + WSS Transport Verification (ES5 compatible)</p>
+    </div>
+
+    <div class="card">
+      <h2>HTTPS Health Check (/api/v1/health)</h2>
+      <div class="row">
+        <span class="label">Status:</span>
+        <span id="health-status" class="status-warn">Pending...</span>
+      </div>
+      <div class="row">
+        <span class="label">Response:</span>
+        <span id="health-detail">—</span>
+      </div>
+      <button type="button" id="btn-health" class="btn">Check Health</button>
+    </div>
+
+    <div class="card">
+      <h2>WSS Heartbeat (/api/v1/ws)</h2>
+      <div class="row">
+        <span class="label">Socket State:</span>
+        <span id="ws-status" class="status-warn">Disconnected</span>
+      </div>
+      <div class="row">
+        <span class="label">Last Pong:</span>
+        <span id="ws-pong">—</span>
+      </div>
+      <button type="button" id="btn-ws-connect" class="btn">Connect WSS</button>
+      <button type="button" id="btn-ws-ping" class="btn btn-secondary">Send Ping</button>
+      <button type="button" id="btn-ws-close" class="btn btn-secondary">Disconnect</button>
+    </div>
+
+    <div class="card">
+      <h2>Diagnostic Log</h2>
+      <div id="log-box" class="log-box">Ready.</div>
+    </div>
+  </div>
+
+  <script type="text/javascript">
+    (function () {
+      "use strict";
+
+      var ws = null;
+      var pingIntervalId = null;
+      var pongTimeoutId = null;
+      var PONG_TIMEOUT_MS = 10000;
+      var PING_INTERVAL_MS = 20000;
+
+      function byId(id) {
+        return document.getElementById(id);
+      }
+
+      function setText(id, text, className) {
+        var el = byId(id);
+        if (!el) {
+          return;
+        }
+        el.textContent = String(text);
+        if (className) {
+          el.className = className;
+        }
+      }
+
+      function appendLog(message) {
+        var box = byId("log-box");
+        if (!box) {
+          return;
+        }
+        var now = new Date();
+        var stamp =
+          ("0" + now.getHours()).slice(-2) + ":" +
+          ("0" + now.getMinutes()).slice(-2) + ":" +
+          ("0" + now.getSeconds()).slice(-2);
+        var line = "[" + stamp + "] " + message;
+        if (box.textContent === "Ready.") {
+          box.textContent = line;
+        } else {
+          box.textContent = box.textContent + "\n" + line;
+        }
+        box.scrollTop = box.scrollHeight;
+      }
+
+      function checkHealth() {
+        setText("health-status", "Checking...", "status-warn");
+        var xhr = new XMLHttpRequest();
+        xhr.open("GET", "/api/v1/health", true);
+        xhr.timeout = 10000;
+        xhr.onreadystatechange = function () {
+          if (xhr.readyState !== 4) {
+            return;
+          }
+          if (xhr.status === 200) {
+            setText("health-status", "OK (HTTP 200)", "status-ok");
+            setText("health-detail", xhr.responseText);
+            appendLog("Health OK: " + xhr.responseText);
+          } else {
+            setText("health-status", "Failed (HTTP " + xhr.status + ")", "status-err");
+            setText("health-detail", xhr.responseText || "No response body");
+            appendLog("Health failed: HTTP " + xhr.status);
+          }
+        };
+        xhr.onerror = function () {
+          setText("health-status", "Network Error", "status-err");
+          appendLog("Health XHR network error");
+        };
+        xhr.ontimeout = function () {
+          setText("health-status", "Timeout", "status-err");
+          appendLog("Health XHR timed out");
+        };
+        xhr.send();
+      }
+
+      function clearWsTimers() {
+        if (pingIntervalId !== null) {
+          window.clearInterval(pingIntervalId);
+          pingIntervalId = null;
+        }
+        if (pongTimeoutId !== null) {
+          window.clearTimeout(pongTimeoutId);
+          pongTimeoutId = null;
+        }
+      }
+
+      function sendPing() {
+        if (!ws || ws.readyState !== 1) {
+          appendLog("Cannot send ping: WebSocket is not open");
+          return;
+        }
+        if (pongTimeoutId !== null) {
+          window.clearTimeout(pongTimeoutId);
+        }
+        pongTimeoutId = window.setTimeout(function () {
+          appendLog("Pong timeout (" + PONG_TIMEOUT_MS + " ms); closing WebSocket");
+          setText("ws-status", "Pong Timeout", "status-err");
+          if (ws) {
+            try {
+              ws.close();
+            } catch (e) {
+              // ignore close error
+            }
+          }
+        }, PONG_TIMEOUT_MS);
+
+        try {
+          ws.send('{"type":"ping"}');
+          appendLog("Sent JSON ping");
+        } catch (err) {
+          appendLog("Send ping failed: " + String(err));
+        }
+      }
+
+      function disconnectWs() {
+        clearWsTimers();
+        if (ws) {
+          try {
+            ws.close(1000, "client disconnect");
+          } catch (err) {
+            appendLog("Close error: " + String(err));
+          }
+          ws = null;
+        }
+        setText("ws-status", "Disconnected", "status-warn");
+      }
+
+      function connectWs() {
+        if (typeof window.WebSocket === "undefined") {
+          setText("ws-status", "Unsupported Browser", "status-err");
+          appendLog("WebSocket API is not available");
+          return;
+        }
+
+        disconnectWs();
+
+        var proto = window.location.protocol === "https:" ? "wss://" : "ws://";
+        var url = proto + window.location.host + "/api/v1/ws";
+        setText("ws-status", "Connecting...", "status-warn");
+        appendLog("Connecting to " + url);
+
+        try {
+          ws = new window.WebSocket(url);
+        } catch (err) {
+          setText("ws-status", "Connection Error", "status-err");
+          appendLog("WebSocket constructor failed: " + String(err));
+          return;
+        }
+
+        ws.onopen = function () {
+          setText("ws-status", "Connected (WSS)", "status-ok");
+          appendLog("WSS connected");
+          sendPing();
+          pingIntervalId = window.setInterval(sendPing, PING_INTERVAL_MS);
+        };
+
+        ws.onmessage = function (event) {
+          var raw = event && event.data ? String(event.data) : "";
+          appendLog("Received: " + raw);
+          try {
+            var msg = JSON.parse(raw);
+            if (msg && msg.type === "pong") {
+              if (pongTimeoutId !== null) {
+                window.clearTimeout(pongTimeoutId);
+                pongTimeoutId = null;
+              }
+              setText("ws-pong", new Date().toLocaleTimeString(), "status-ok");
+            }
+          } catch (err) {
+            appendLog("Non-JSON message received");
+          }
+        };
+
+        ws.onerror = function () {
+          setText("ws-status", "Socket Error", "status-err");
+          appendLog("WSS socket error");
+        };
+
+        ws.onclose = function (event) {
+          clearWsTimers();
+          var code = event && typeof event.code === "number" ? event.code : 0;
+          setText("ws-status", "Closed (code " + code + ")", "status-warn");
+          appendLog("WSS closed (code=" + code + ")");
+          ws = null;
+        };
+      }
+
+      function bindClick(id, fn) {
+        var el = byId(id);
+        if (el) {
+          el.onclick = fn;
+        }
+      }
+
+      function init() {
+        bindClick("btn-health", checkHealth);
+        bindClick("btn-ws-connect", connectWs);
+        bindClick("btn-ws-ping", sendPing);
+        bindClick("btn-ws-close", disconnectWs);
+        checkHealth();
+        connectWs();
+      }
+
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", init);
+      } else {
+        init();
+      }
+    })();
+  </script>
+</body>
+</html>

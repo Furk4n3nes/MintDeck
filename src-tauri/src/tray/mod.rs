@@ -11,7 +11,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{App, AppHandle, Emitter, Manager};
 use tracing::{error, info, warn};
 
-use crate::app::AppState;
+use crate::app;
 use crate::error::{AppError, AppResult};
 
 pub const TRAY_ID: &str = "mintdeck-tray";
@@ -149,12 +149,10 @@ pub fn show_main_window(app_handle: &AppHandle, section: &'static str) {
     info!(section, "Restored existing main window from system tray");
 }
 
-/// Runs the idempotent shutdown sequence to completion before exiting Tauri.
+/// Initiates the non-blocking, idempotent async shutdown sequence before exiting Tauri.
 pub fn request_graceful_exit(app_handle: &AppHandle) {
     info!("Quit selected from system tray");
-    let state = app_handle.state::<AppState>();
-    let _report = state.shutdown();
-    app_handle.exit(0);
+    app::request_async_shutdown(app_handle.clone(), "tray_quit");
 }
 
 #[cfg(test)]
