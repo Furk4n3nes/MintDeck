@@ -30,20 +30,19 @@ use crate::server::{network, ServerStatus};
 /// Interval for lightweight IPv4 interface change / loss detection.
 const INTERFACE_WATCH_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Initializes logging, SQLite, settings, Local CA, embedded HTTPS/WSS server,
-/// system tray, Unix signal handlers, and runs the Tauri v2 desktop event loop.
+/// Initializes logging, SQLite, settings, embedded HTTP/WS server, system tray,
+/// Unix signal handlers, and runs the Tauri v2 desktop event loop.
 pub fn run() -> AppResult<()> {
     logging::init_logging()?;
 
     info!(
         version = env!("CARGO_PKG_VERSION"),
-        "Starting MintDeck (Phase 3 – Embedded HTTPS/WSS Server, Local CA TLS, and Network Foundation)"
+        "Starting MintDeck (Phase 3 – Embedded HTTP/WS LAN Server and Network Foundation)"
     );
 
     let app_state = AppState::initialize()?;
 
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
         .setup(|app| {
             tray::init_tray(app).map_err(|err| {
@@ -52,13 +51,6 @@ pub fn run() -> AppResult<()> {
             })?;
 
             let handle = app.handle().clone();
-            let state = app.state::<AppState>();
-
-            // Ensure Local Root CA exists eagerly so the desktop UI can display
-            // its SHA-256 fingerprint even when no LAN interface is currently up.
-            if let Err(err) = state.server().ensure_ca_initialized() {
-                error!(error = %err, "Local Root CA initialization failed");
-            }
 
             spawn_server_startup(handle.clone());
             spawn_unix_signal_watcher(handle.clone());
@@ -95,8 +87,6 @@ pub fn run() -> AppResult<()> {
             app::commands::get_server_status,
             app::commands::list_network_interfaces,
             app::commands::select_network_interface,
-            app::commands::get_ca_certificate_info,
-            app::commands::export_ca_certificate,
         ])
         .build(tauri::generate_context!())
         .map_err(|err| AppError::Runtime(format!("failed to build Tauri application: {err}")))?;

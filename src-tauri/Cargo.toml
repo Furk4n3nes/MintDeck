@@ -14,7 +14,6 @@ tauri-build = { version = "2.5.0", features = [] }
 
 [dependencies]
 tauri = { version = "2.10.0", features = ["tray-icon"] }
-tauri-plugin-dialog = "2.2.0"
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.140"
 rusqlite = { version = "0.32.1", features = ["bundled", "backup"] }
@@ -22,26 +21,16 @@ thiserror = "2.0.12"
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt"] }
 
-# Phase 3 – Embedded HTTPS/WSS server, Local CA TLS, and IPv4 network foundation
+# Phase 3 – Embedded HTTP/WS LAN server and IPv4 network foundation
 axum = { version = "0.8.1", default-features = false, features = ["ws", "http1", "json", "tokio"] }
 tokio = { version = "1.44.0", features = ["net", "time", "sync", "signal", "rt-multi-thread"] }
 tokio-util = { version = "0.7.14", features = ["rt"] }
 hyper = { version = "1.6.0", features = ["server", "http1"] }
-hyper-util = { version = "0.1.10", features = ["server", "http1", "server-graceful", "tokio"] }
+hyper-util = { version = "0.1.10", features = ["server", "http1", "tokio"] }
 tower = { version = "0.5.2", features = ["util"] }
-tower-http = { version = "0.6.2", features = ["limit", "timeout"] }
-rustls = { version = "0.23.25", default-features = false, features = ["ring", "tls12", "std", "logging"] }
-tokio-rustls = { version = "0.26.2", default-features = false, features = ["ring", "tls12"] }
-rustls-pki-types = { version = "1.11.0", features = ["std"] }
-rcgen = { version = "0.13.2", default-features = false, features = ["pem", "ring", "x509-parser"] }
-x509-parser = "0.16.0"
-pem = "3.0.6"
-time = "0.3.37"
-sha2 = "0.10.8"
+tower-http = { version = "0.6.2", features = ["limit"] }
 if-addrs = "0.13.3"
-zeroize = "1.8.1"
-futures-util = { version = "0.3.31", default-features = false, features = ["sink", "std"] }
 
 [dev-dependencies]
 tokio-tungstenite = { version = "0.26.2", default-features = false, features = ["connect", "handshake"] }
-http-body-util = "0.1.2"
+futures-util = { version = "0.3.31", default-features = false, features = ["sink", "std"] }

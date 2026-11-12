@@ -3,25 +3,14 @@
 //! All commands here are local-only desktop interfaces; remote LAN APIs are
 //! never routed through Tauri IPC.
 
-use serde::Serialize;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
-use tauri_plugin_dialog::{DialogExt, FilePath};
-use tokio::sync::oneshot;
 use tracing::{debug, error, info};
 
 use crate::app::{AppInfo, AppState, FoundationHealth, FrontendReadyAck};
 use crate::error::{AppError, IpcError};
-use crate::security::pki::{self, CaCertificateInfo};
 use crate::server::network::{self, NetworkInterfaceInfo};
 use crate::server::ServerStatusSnapshot;
 use crate::settings::AppSettings;
-
-/// Result returned by `export_ca_certificate`.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct CaExportResult {
-    pub exported: bool,
-    pub path: Option<String>,
-}
 
 /// Called by the desktop frontend after registering its event listeners.
 ///
@@ -110,7 +99,7 @@ pub fn get_foundation_health(state: State<'_, AppState>) -> Result<FoundationHea
     Ok(health)
 }
 
-/// Returns the real-time embedded HTTPS/WSS server status snapshot.
+/// Returns the real-time embedded HTTP/WS server status snapshot.
 #[tauri::command]
 pub fn get_server_status(state: State<'_, AppState>) -> Result<ServerStatusSnapshot, IpcError> {
     let status = state.server_status();
@@ -140,7 +129,7 @@ pub fn list_network_interfaces() -> Result<Vec<NetworkInterfaceInfo>, IpcError> 
 }
 
 /// Persists the selected IPv4 interface (`"auto"` or an explicit interface name)
-/// and restarts the embedded HTTPS/WSS server cleanly on the new binding.
+/// and restarts the embedded HTTP/WS server cleanly on the new binding.
 #[tauri::command]
 pub async fn select_network_interface(
     app: AppHandle,
@@ -168,83 +157,4 @@ pub async fn select_network_interface(
         "IPC select_network_interface completed"
     );
     Ok(snapshot)
-}
-
-/// Returns public metadata (SHA-256 fingerprint, validity dates) for the Local Root CA.
-#[tauri::command]
-pub fn get_ca_certificate_info(state: State<'_, AppState>) -> Result<CaCertificateInfo, IpcError> {
-    let info = state.ca_certificate_info().map_err(|err| {
-        error!(error = %err, "Failed to read Local Root CA info");
-        IpcError::from(err)
-    })?;
-
-    info!(
-        sha256_fingerprint = %info.sha256_fingerprint,
-        "IPC get_ca_certificate_info succeeded"
-    );
-    Ok(info)
-}
-
-/// Opens a native desktop save dialog via `tauri-plugin-dialog` and exports
-/// **only** the public Local Root CA certificate (`ca.crt`).
-///
-/// The CA private key (`ca.key`) is never exported.
-#[tauri::command]
-pub async fn export_ca_certificate(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<CaExportResult, IpcError> {
-    let (tx, rx) = oneshot::channel::<Option<FilePath>>();
-
-    app.dialog()
-        .file()
-        .set_title("Export MintDeck Local Root CA Certificate")
-        .set_file_name("mintdeck-ca.crt")
-        .add_filter("X.509 Certificate", &["crt", "pem"])
-        .save_file(move |picked| {
-            let _ = tx.send(picked);
-        });
-
-    let picked = rx.await.map_err(|_| {
-        IpcError::from(AppError::Runtime(
-            "save dialog channel closed unexpectedly".to_string(),
-        ))
-    })?;
-
-    let Some(file_path) = picked else {
-        info!("User cancelled Local Root CA export dialog");
-        return Ok(CaExportResult {
-            exported: false,
-            path: None,
-        });
-    };
-
-    let dest_path = file_path.into_path().map_err(|err| {
-        IpcError::from(AppError::Filesystem(format!(
-            "selected export target is not a local filesystem path: {err}"
-        )))
-    })?;
-
-    let certs_dir = state.server().certs_dir().clone();
-    let dest_clone = dest_path.clone();
-
-    tokio::task::spawn_blocking(move || pki::export_public_ca_cert(&certs_dir, &dest_clone))
-        .await
-        .map_err(|err| {
-            IpcError::from(AppError::Runtime(format!(
-                "CA export worker task failed: {err}"
-            )))
-        })?
-        .map_err(|err| {
-            error!(error = %err, "Failed to export public Local Root CA certificate");
-            IpcError::from(err)
-        })?;
-
-    let dest_str = dest_path.display().to_string();
-    info!(destination = %dest_str, "IPC export_ca_certificate succeeded");
-
-    Ok(CaExportResult {
-        exported: true,
-        path: Some(dest_str),
-    })
 }

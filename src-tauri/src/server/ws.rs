@@ -44,7 +44,7 @@ struct WsErrorMessage {
 }
 
 /// Validates the WebSocket `Origin` header strictly against
-/// `https://<BOUND_IP>:<PORT>` before upgrading the connection.
+/// `http://<BOUND_IP>:<PORT>` before upgrading the connection.
 pub async fn ws_handler(
     State(state): State<Arc<HttpServerState>>,
     headers: HeaderMap,

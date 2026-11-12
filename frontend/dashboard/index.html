@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MintDeck LAN Test Dashboard</title>
+  <title>MintDeck LAN Dashboard</title>
   <style type="text/css">
     html, body {
       margin: 0;
@@ -33,6 +33,15 @@
       margin: 0;
       font-size: 13px;
       color: #8b949e;
+    }
+    .notice {
+      background-color: #161f29;
+      border: 1px solid #2b3a4a;
+      border-radius: 6px;
+      padding: 10px 12px;
+      margin-bottom: 14px;
+      font-size: 13px;
+      color: #c9d1d9;
     }
     .card {
       background-color: #1b222c;
@@ -100,11 +109,15 @@
   <div class="wrap">
     <div class="header">
       <h1>MintDeck LAN Connection Test</h1>
-      <p class="subtitle">Phase 3 HTTPS + WSS Transport Verification (ES5 compatible)</p>
+      <p class="subtitle">Phase 3 HTTP + WebSocket Transport Verification (ES5 compatible)</p>
+    </div>
+
+    <div class="notice">
+      Connection mode: <strong>HTTP + WebSocket (unencrypted)</strong>. Designed strictly for use on your private local home network.
     </div>
 
     <div class="card">
-      <h2>HTTPS Health Check (/api/v1/health)</h2>
+      <h2>HTTP Health Check (/api/v1/health)</h2>
       <div class="row">
         <span class="label">Status:</span>
         <span id="health-status" class="status-warn">Pending...</span>
@@ -117,7 +130,7 @@
     </div>
 
     <div class="card">
-      <h2>WSS Heartbeat (/api/v1/ws)</h2>
+      <h2>WebSocket Heartbeat (/api/v1/ws)</h2>
       <div class="row">
         <span class="label">Socket State:</span>
         <span id="ws-status" class="status-warn">Disconnected</span>
@@ -126,7 +139,7 @@
         <span class="label">Last Pong:</span>
         <span id="ws-pong">—</span>
       </div>
-      <button type="button" id="btn-ws-connect" class="btn">Connect WSS</button>
+      <button type="button" id="btn-ws-connect" class="btn">Connect WS</button>
       <button type="button" id="btn-ws-ping" class="btn btn-secondary">Send Ping</button>
       <button type="button" id="btn-ws-close" class="btn btn-secondary">Disconnect</button>
     </div>
@@ -272,8 +285,7 @@
 
         disconnectWs();
 
-        var proto = window.location.protocol === "https:" ? "wss://" : "ws://";
-        var url = proto + window.location.host + "/api/v1/ws";
+        var url = "ws://" + window.location.host + "/api/v1/ws";
         setText("ws-status", "Connecting...", "status-warn");
         appendLog("Connecting to " + url);
 
@@ -286,8 +298,8 @@
         }
 
         ws.onopen = function () {
-          setText("ws-status", "Connected (WSS)", "status-ok");
-          appendLog("WSS connected");
+          setText("ws-status", "Connected (WS)", "status-ok");
+          appendLog("WS connected");
           sendPing();
           pingIntervalId = window.setInterval(sendPing, PING_INTERVAL_MS);
         };
@@ -311,14 +323,14 @@
 
         ws.onerror = function () {
           setText("ws-status", "Socket Error", "status-err");
-          appendLog("WSS socket error");
+          appendLog("WS socket error");
         };
 
         ws.onclose = function (event) {
           clearWsTimers();
           var code = event && typeof event.code === "number" ? event.code : 0;
           setText("ws-status", "Closed (code " + code + ")", "status-warn");
-          appendLog("WSS closed (code=" + code + ")");
+          appendLog("WS closed (code=" + code + ")");
           ws = null;
         };
       }

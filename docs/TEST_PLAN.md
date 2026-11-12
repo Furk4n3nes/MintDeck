@@ -94,7 +94,7 @@ Required scenarios:
 
 ### 3.4 Security Tests
 
-Test authentication, authorization, credential handling, TLS, pairing, and action execution.
+Test authentication, authorization, credential handling, HTTP/WS Host & Origin validation, pairing, and action execution. (MintDeck yalnızca kullanıcının özel yerel ağı içerisinde kullanılmak üzere tasarlanmıştır; ağ iletişimi HTTP + WebSocket üzerinden gerçekleştirilir; TLS, HTTPS, WSS ve sertifika yönetimi ürün kapsamında bulunmaz.)
 
 All security requirements in `SECURITY.md` must have corresponding tests.
 
@@ -204,14 +204,14 @@ Destructive operations must use mocked implementations during automated testing.
 | DEV-006 | Reject pairing request locally | `claim_secret_hash` cleared; device remains unauthorized |
 | DEV-007 | Use expired pairing request | Request is rejected |
 | DEV-008 | Reuse pairing code or replay `POST /api/v1/pairing/claim` | Request is rejected and audited |
-| DEV-009 | Connect approved device again | Device authenticates via Bearer token / WSS `auth` frame |
-| DEV-010 | Revoke device locally (Tauri IPC) | Active WSS session terminated immediately and audited |
+| DEV-009 | Connect approved device again | Device authenticates via Bearer token / WS `auth` frame |
+| DEV-010 | Revoke device locally (Tauri IPC) | Active WS session terminated immediately and audited |
 | DEV-011 | Reconnect revoked device | Authentication is rejected immediately |
 | DEV-012 | Rename device locally (Tauri IPC) | New name is saved |
 | DEV-013 | Disconnect device locally (Tauri IPC) | Active session is closed |
-| DEV-014 | Connect using manual IP | Pairing workflow starts correctly over HTTPS |
+| DEV-014 | Connect using manual IP | Pairing workflow starts correctly over HTTP |
 | DEV-015 | Claim approved pairing once via valid `claim_secret` | 256-bit token delivered once; second claim rejected |
-| DEV-016 | Open WSS without sending `auth` within timeout | Connection closed cleanly with zero telemetry sent |
+| DEV-016 | Open WS without sending `auth` within timeout | Connection closed cleanly with zero telemetry sent |
 
 ### 4.6 Remote Dashboard
 
@@ -275,20 +275,20 @@ Security testing must cover every requirement in `SECURITY.md`.
 | SEC-013 | Send invalid WebSocket message | Rejected |
 | SEC-014 | Send oversized message | Rejected |
 | SEC-015 | Exceed rate limits | Request throttled or rejected and audited |
-| SEC-016 | Connect using untrusted or invalid TLS certificate | Browser/OS TLS stack rejects connection |
-| SEC-017 | Verify exported public Local CA SHA-256 fingerprint via OS installer (where displayed) and external trusted tool (`openssl`/`sha256sum`) | SHA-256 matches desktop display; platform installer display differences (including unverified iOS 9 UI) documented and checked |
-| SEC-018 | Replace Local Root CA on desktop | Client OS/browser rejects TLS connection until new CA is manually trusted |
+| SEC-016 | Send HTTP request with invalid or missing `Host` header | Rejected with `403`/`400` JSON error envelope |
+| SEC-017 | Send WebSocket upgrade with missing or mismatched `Origin` header | Rejected with `403 FORBIDDEN` before upgrade |
+| SEC-018 | Attempt to bind server to `0.0.0.0` | Refused unconditionally; binds only to selected private IPv4 interface |
 | SEC-019 | Attempt HTTP or WS connection/fallback | No unencrypted authenticated communication or fallback |
-| SEC-020 | Inspect ordinary backup ZIP and staging SQLite copy | `device_credentials`, `pairing_requests`, pepper/HMAC keys, and TLS/CA private keys excluded |
+| SEC-020 | Inspect ordinary backup ZIP and staging SQLite copy | `device_credentials`, `pairing_requests`, and pepper/HMAC keys excluded |
 | SEC-021 | Restore malicious ZIP archive | Archive is rejected safely |
 | SEC-022 | Attempt ZIP path traversal | Extraction is blocked |
-| SEC-023 | Downgrade connected Controller to Viewer locally | Active WSS session enforces Viewer immediately without reconnect |
+| SEC-023 | Downgrade connected Controller to Viewer locally | Active WS session enforces Viewer immediately without reconnect |
 | SEC-024 | Shut down app with in-memory pending dangerous action, then restart | Pending action invalidated on shutdown, logged in `audit_logs`, never runs after restart |
 | SEC-025 | Send `action.cancel` for another device's pending action | Rejected (`FORBIDDEN`), state unchanged, audited; own pending action cancels cleanly |
 | SEC-026 | Web/HTTP action with disallowed scheme (`file://`, `javascript:`) or unconfigured internal host | Rejected (SSRF protection); device tokens never forwarded |
 | SEC-027 | Macro exceeds max duration, recurses, contains dangerous step, or runs on Wayland | Limits enforced; dangerous step requires local confirmation; Wayland reports unsupported |
 | SEC-028 | Inspect `audit_logs` across auth/pairing/revocation/cancellation events & 30-day cleanup | All required fields recorded; zero plaintext tokens/secrets; expired records deleted |
-| SEC-029 | Export public Local CA certificate from desktop | Public cert exported cleanly; CA private key never exported; no HTTP download helper exists |
+| SEC-029 | Start embedded HTTP/WS server without any certificate files | Server starts cleanly on selected IPv4 interface with zero certificate dependencies |
 | SEC-030 | Verify Tauri IPC capability isolation | Remote web dashboard has zero access to Tauri commands, local DB, or filesystem |
 | SEC-031 | Inspect SQLite `device_credentials` table | Only `HMAC-SHA256` verifier stored; no plaintext tokens exist in SQLite |
 | SEC-032 | Verify ephemeral `pairing_hmac_key` lifecycle & fail-closed behavior | Key is RAM-only (never on disk/backups), separate from `host_pepper`, zeroized on shutdown; pre-restart pairing requests become invalid after restart; unavailable key fails closed (`SERVICE_UNAVAILABLE`/`SERVER_ERROR`) and logs security error |
@@ -317,7 +317,7 @@ The iPhone 4S / iOS 9 Safari target requires real-device testing.
 Test:
 
 - Initial dashboard loading.
-- TLS certificate trust.
+- Direct HTTP + `ws://` LAN connectivity without certificate setup.
 - QR pairing flow.
 - Authentication.
 - WebSocket connection.
@@ -336,7 +336,7 @@ Implementation requirements:
 - Pure ES5 JavaScript with `XMLHttpRequest` (no ES6 syntax, no `window.fetch`, no reliance on native `Promise`; `localStorage` wrapped in `try/catch`).
 - Class-based light/dark themes (no reliance on CSS custom properties unavailable on iOS 9.0–9.2).
 - Avoid CSS Grid; use deterministic coordinate-based hybrid grid layout for `1x1`/`2x1`/`1x2`/`2x2` tiles and `-webkit-` prefixed Flexbox fallbacks.
-- Manual Local Root CA profile installation (required for `wss://` on iOS 9 Safari; raw self-signed certs fail on `wss://`).
+- Direct `http://` + `ws://` connection on private LAN (no certificate profile installation required).
 - Ping/pong heartbeat watchdog and `focus`/`pageshow`/`visibilitychange` reconnect triggers for iOS background suspension.
 - Use feature detection and provide fallbacks for unsupported functionality.
 - Avoid mandatory external CDN resources and keep frontend payloads lightweight.
@@ -556,11 +556,11 @@ The application is ready for release only when:
 4. Monitoring tests pass for available hardware metrics.
 5. Dashboard persistence and device-specific overrides work correctly.
 6. Action execution follows the security requirements (including Wayland macro limitation reporting).
-7. Device pairing (`claim_secret`, `HMAC-SHA256`, WSS `auth`) and immediate revocation tests pass.
+7. Device pairing (`claim_secret`, `HMAC-SHA256`, WS `auth`) and immediate revocation tests pass.
 8. Viewer and Controller permissions are enforced (including live role downgrades).
 9. Remote Admin access is impossible (no remote Admin endpoints or role assignment).
 10. Dangerous actions require local desktop confirmation every time, live in memory only, support remote `action.cancel` for own pending requests, and are invalidated on shutdown with persistent audit logging.
-11. Local CA TLS, manual public CA export, OS trust installation, and out-of-band SHA-256 fingerprint verification tests pass without HTTP fallback or HTTP download helpers.
+11. Embedded HTTP/WS LAN server, strict `Host`/`Origin` validation, IPv4-only binding (`0.0.0.0` rejected), and graceful shutdown tests pass without any certificate dependencies.
 12. iPhone 4S / iOS 9 Safari compatibility tests pass on real hardware.
 13. At least five simultaneous devices operate correctly.
 14. The 24-hour stability test passes.

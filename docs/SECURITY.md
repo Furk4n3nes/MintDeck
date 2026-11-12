@@ -202,139 +202,39 @@ No remote device receives permissions automatically.
 - Rejected devices cannot gain access by reusing the same pairing request.
 - Pairing request identifiers must not function as reusable credentials.
 
-## 5. TLS Certificate Management and Transport Security
+## 5. Private LAN Transport Model and HTTP/WS Security Boundary
 
-### 5.1 Encrypted Communication
+### 5.1 Architectural Decision
 
-All REST and WebSocket communication must use encrypted transport.
+**MintDeck yalnızca kullanıcının özel yerel ağı içerisinde kullanılmak üzere tasarlanmıştır. Ağ iletişimi HTTP + WebSocket üzerinden gerçekleştirilir. TLS, HTTPS, WSS ve sertifika yönetimi ürün kapsamında bulunmaz.**
 
-Required protocols:
+Required protocols on the user's private local IPv4 network:
 
-- HTTPS for REST.
-- WSS for WebSocket.
+- `http://<HOST_IP>:<PORT>/api/v1` for REST.
+- `ws://<HOST_IP>:<PORT>/api/v1/ws` for WebSocket.
+- `http://<HOST_IP>:<PORT>/dashboard` for the remote dashboard.
 
-Plain HTTP and WS must not be used for authenticated application communication.
+No Local CA, server leaf certificate, TLS handshake, or certificate export/installation is performed or required.
 
-If a secure connection cannot be established, MintDeck must display a clear connection error.
+### 5.2 Unencrypted HTTP/WS Security Boundary
 
-There must be no automatic fallback to unencrypted communication.
+- **Traffic is unencrypted:** Data transmitted over HTTP and WebSocket (WS) is **not encrypted** in transit.
+- **Same-LAN threat model:** Any attacker with passive sniffing or active man-in-the-middle access on the same local network can read or modify HTTP/WS traffic, including authentication tokens, pairing secrets, and dashboard/action payloads.
+- **HMAC is not encryption:** Using `HMAC-SHA256` for server-side credential verification or `claim_secret` verification protects stored verifiers and integrity checks, but does **not** encrypt network traffic on the wire.
+- **Private home LAN scope only:** MintDeck must never be exposed to the public internet, untrusted public Wi-Fi, or automatic port forwarding (UPnP/NAT-PMP).
+- **No custom crypto:** MintDeck must not invent a custom application-layer encryption scheme as a substitute for TLS.
 
-### 5.2 Locally Managed Certificate Authority and Leaf Certificates
+### 5.3 Network Interface, Port, and LAN IP Change Behavior
 
-MintDeck must use a locally managed, per-installation Certificate Authority (Local CA).
+- **IPv4-only explicit binding:** MintDeck binds strictly to a single selected private IPv4 interface. Binding to `0.0.0.0` is unconditionally refused.
+- **DHCP address changes:** MintDeck monitors the bound interface's active IPv4 address via lightweight periodic checks. When the IP changes or disappears, MintDeck stops the active listener cleanly and rebinds when an eligible interface is available.
+- **Multiple active network interfaces:** Exclude loopback (`lo`), link-local, multicast, broadcast, and unspecified addresses. Auto-select only when a single physical IPv4 interface is present; require explicit user selection when multiple physical interfaces exist.
+- **Manual port changes:** Validate an unprivileged port (`1024–65535`); report `EADDRINUSE` (`BindFailed`) cleanly without silently switching ports.
+- **Origin-scoped `localStorage`:** Because browser `localStorage` is scoped to `http://<HOST_IP>:<PORT>`, changing the IP or port starts a fresh browser origin and requires re-pairing. A router DHCP reservation or static LAN IP is recommended.
 
-The application must:
+### 5.4 Legacy Browser Compatibility
 
-- Generate a unique per-installation Local Root CA (`BasicConstraints: CA:TRUE`, SHA-256 signature, RSA >= 2048-bit or ECDSA P-256).
-- Keep the CA private key strictly on the desktop application side (`0600` filesystem permissions in the local application data directory).
-- Never export the CA private key.
-- Exclude the CA private key and server leaf private key from ordinary backup archives.
-- Issue a CA-signed per-host server leaf certificate with:
-  - `Subject Alternative Name (SAN)` matching the configured LAN IP address(es) (and optional local hostname), because modern browsers ignore `Common Name (CN)`.
-  - `Extended Key Usage: serverAuth`.
-  - Validity period <= 365 days (within Apple/browser 398-day limits).
-  - SHA-256 signature and RSA >= 2048-bit or ECDSA P-256 key.
-- Detect leaf certificate expiration or LAN IP changes and re-issue leaf certificates signed by the existing Local CA.
-- Support explicit Local CA rotation/replacement and warn the user that all client devices must re-install and re-trust the new CA certificate.
-
-### 5.3 Certificate Fingerprint Verification and Browser Trust Limitations
-
-Ordinary browser JavaScript (`XMLHttpRequest`, `fetch`, `WebSocket`) **cannot inspect, read, or pin arbitrary TLS certificates** presented during a browser TLS handshake, and HTTP Public Key Pinning (HPKP) has been deprecated and removed from browsers.
-
-Therefore:
-
-- MintDeck must **not** claim that browser JavaScript inspects or pins TLS certificates.
-- MintDeck must **not** claim that QR fingerprint display alone provides browser-level certificate pinning.
-- Cryptographic TLS verification is enforced by the client operating system and browser TLS stack against the user-installed Local Root CA.
-- **Do not assume that every OS certificate installer displays a SHA-256 fingerprint.** Verification capabilities must be clearly distinguished:
-  1. **What the MintDeck desktop application can display:**
-     - Local Root CA Subject / Common Name, Serial Number, and Validity Period (`NotBefore` / `NotAfter`).
-     - Authoritative **SHA-256 certificate fingerprint** (and SHA-256 file checksum of the exported public `.crt`/`.cer`/`.mobileconfig` file).
-     - Optional SHA-1 thumbprint **strictly labeled as legacy UI cross-check only** (never as a cryptographic security guarantee), because older OS certificate viewers may only show SHA-1.
-  2. **What OS / browser certificate installers can display (varies by platform):**
-     - **iOS 9 (iPhone 4S):** Profile installer ("More Details") displays Subject, Issuer, Serial Number, Validity Period, and historically displayed SHA-1; whether SHA-256 is displayed on iOS 9.3.6 **remains unverified on real hardware** and must be checked in Phase 3.
-     - **Modern iOS 10.3+ / iPadOS:** Profile installer shows certificate details and requires a separate manual full-trust toggle under *Settings > General > About > Certificate Trust Settings*; exact displayed fingerprint fields vary by iOS version.
-     - **Android:** Stock *Install a certificate > CA certificate* flows typically ask for a nickname/warning and **frequently omit raw SHA-256 fingerprints** during and after installation depending on OEM/Android version.
-     - **Windows:** Certificate Import Wizard does not display fingerprints on primary wizard screens; `certmgr.msc` *Details* shows *Thumbprint* (historically SHA-1 on older Windows) plus Serial Number and Subject.
-     - **Linux Firefox / Chromium:** Firefox Certificate Manager (*Authorities > View*) displays both SHA-256 and SHA-1 fingerprints; desktop Linux system CA import tools have no universal GUI fingerprint prompt.
-  3. **What the user can verify through a separate trusted tool:**
-     - Before or after transferring the exported public CA file, the user can verify the exact SHA-256 certificate fingerprint or file checksum with a separate trusted tool (e.g., `openssl x509 -noout -fingerprint -sha256 -in mintdeck-ca.crt` or `sha256sum mintdeck-ca.crt`) against the SHA-256 digest displayed on the MintDeck desktop application.
-  4. **What iOS 9 Safari is known to support vs. what remains unverified:**
-     - *Known from Apple/WebKit specifications:* TLS 1.2 with Forward Secrecy (ECDHE + AES-GCM, SHA-256 signature, RSA >= 2048-bit or ECDSA P-256/P-384); `wss://` fails silently on raw self-signed certificates and requires an OS-trusted Local Root CA; browser JS cannot inspect or pin TLS certificates.
-     - *Remains unverified until real iPhone 4S / iOS 9 hardware testing in Phase 3:* Exact fingerprint fields displayed by iOS 9's on-device profile installer UI, practical `.crt` vs `.mobileconfig` manual transfer UX on iOS 9, and live `wss://` handshake interoperability with MintDeck's `rustls` + IP-SAN leaf certificate.
-- The TLS architecture must be technically validated on real target browsers (including iOS 9 Safari) in Phase 3 before dependent phases proceed.
-
-### 5.4 Manual CA Certificate Export and Transfer
-
-MintDeck must support exporting the **public** Local CA certificate (`.crt` / `.cer`, and `.mobileconfig` profile format for iOS where appropriate) from the desktop application.
-
-Mandatory rules:
-
-- **Do NOT implement an HTTP certificate download helper.** MintDeck must not serve an unauthenticated plain-HTTP endpoint for downloading CA certificates.
-- **Never export the CA private key.**
-- Provide a clear, secure manual transfer workflow:
-  1. Export the public CA certificate file from the MintDeck desktop application and note the displayed SHA-256 fingerprint (and file checksum, Serial Number, and Subject).
-  2. Transfer the public certificate file to the client device via a user-controlled channel (such as USB cable, local file share, AirDrop, or local network transfer tool).
-  3. Verify the transferred certificate's integrity using the client OS installer details where available **and/or** a separate trusted tool (`openssl x509 -fingerprint -sha256` or `sha256sum`) when the OS installer omits SHA-256.
-  4. Complete the OS- and browser-specific trust installation steps.
-- Do not assume that manual certificate installation or fingerprint display works identically on every operating system. Document platform-specific procedures and limitations clearly:
-  - **iOS 9 Safari (iPhone 4S):** Install the Local Root CA profile (`.crt`/`.mobileconfig`). Raw self-signed server certificates fail silently on `wss://` even after bypassing Safari's HTTPS warning; a trusted Local Root CA is mandatory for `wss://`. Exact installer UI fields remain to be verified on real hardware in Phase 3.
-  - **iOS 10.3+ / iPadOS Safari:** Installing the profile alone does not enable TLS trust; the user must additionally enable full trust under *Settings > General > About > Certificate Trust Settings*.
-  - **Android Chrome:** Install as a CA certificate under Android's *Encryption & credentials / Install a certificate > CA certificate*. Behavior can vary across Android versions/OEMs, stock Android UI often hides raw SHA-256 fingerprints, and Chrome requires a valid `IP` SAN on the leaf certificate.
-  - **Windows Chrome / Edge & Linux Chromium:** Import the public Local Root CA into the OS/browser Trusted Root Certification Authorities store.
-  - **Linux Firefox:** Firefox uses its own NSS certificate store by default (unless configured to trust OS roots); import the public Local Root CA under Firefox *Settings > Privacy & Security > View Certificates > Authorities*.
-
-### 5.5 Certificate Changes, Renewal, and LAN IP / Network Lifecycle
-
-- **Server leaf certificate renewal (same Local CA, same IP and port):** When the server leaf certificate approaches expiration (e.g., <= 30 days remaining) and is re-issued signed by the same Local Root CA, the new leaf cert/key are written atomically (`0600` permissions on the private key), validated, and loaded into the TLS configuration (`rustls` dynamic certificate resolver or orderly reload), after which the old leaf private key file is securely removed from disk. Existing trusted clients continue validating TLS seamlessly without re-installing the CA and without losing browser `localStorage` credentials.
-- **Old leaf certificate invalidation / replacement:** MintDeck does not operate a local CRL or OCSP responder. Old leaf certificates are retired operationally by deleting the superseded leaf private key immediately upon successful replacement and keeping leaf validity bounded (<= 365 days). If Local CA private key compromise is suspected, the user must rotate the Local Root CA.
-- **Local Root CA replacement:** If the Local Root CA itself is replaced:
-  - Client operating systems and browsers natively reject the new certificate chain with a hard TLS validation error.
-  - Clients must never silently fall back to HTTP or WS.
-  - The desktop application must inform the user that CA trust must be re-established manually on all remote devices.
-  - Existing device credentials must not be treated as proof of a new CA's identity.
-
-#### 5.5.1 Network Interface, Port, and LAN IP Change Behavior
-
-Because server leaf certificates bind `SAN: IP:<LAN_IP>` and MintDeck does **not** assume mDNS or external DNS infrastructure:
-
-- **DHCP address changes:** MintDeck monitors the bound interface's active IP address (via OS netlink event or lightweight periodic check—never busy waiting). When the LAN IP changes, MintDeck issues a new leaf certificate signed by the existing Local Root CA with `SAN: IP:<NEW_LAN_IP>`, removes the old leaf key, rebinds the HTTPS/WSS listener on the new IP + configured port, updates the desktop server address/QR display, notifies the desktop user, and logs the change in `audit_logs`.
-- **Multiple active network interfaces:** Exclude loopback (`lo`) and virtual/container/VPN bridge interfaces (`docker*`, `virbr*`, `veth*`, etc.) from automatic default selection. Bind only to the **single selected active LAN interface** by default (never `0.0.0.0` unless explicitly configured by the local user). The leaf certificate SAN must contain only the actively bound LAN IP(s); if the user explicitly opts into binding multiple/all interfaces, include only the bound LAN IPs in SAN and warn about broader exposure.
-- **Manual network interface selection:** When changed via local desktop settings (Tauri IPC), validate that the interface exists and has an assigned IP, issue a leaf certificate for that IP signed by the existing Local Root CA, send `server.warning` to connected clients and close active WebSocket sessions cleanly, rebind the listener, persist the setting, and log in `audit_logs`. If binding fails, display a clear desktop error without falling back to `0.0.0.0` or plain HTTP.
-- **Manual port changes:** X.509 certificates do not bind TCP ports, so changing the port does **not** require regenerating the leaf certificate or re-trusting the Local CA. Validate an unprivileged port (`1024–65535`), verify availability (reporting `EADDRINUSE` cleanly), send `server.warning` and close active WebSocket sessions, rebind the HTTPS/WSS listener on the new port, update the desktop URL/QR display, persist the setting, and audit the change.
-- **Existing connected clients during renewal vs. address/port change:**
-  - *Same IP and port renewal:* Existing WSS sessions stay open until normal close/reconnect; new HTTPS requests and reconnecting WSS clients immediately receive the new leaf certificate with zero re-pairing.
-  - *IP or port change:* Active WSS sessions receive `server.warning` (when reachable) and close cleanly as the listener rebinds.
-- **Recovery when the desktop becomes reachable at a new IP address (or new port) (Decision B — Option 1 Approved: IP-Only Architecture):**
-  - **Approved IP-only scope:** MintDeck preserves its IP-only addressing architecture (`SAN: IP:<LAN_IP>`). mDNS (`.local` hostnames), external DNS infrastructure, and device re-link migration flows are **out of current scope** and must not be added without separate future approval.
-  - **Browser same-origin constraint:** Browser `localStorage` is strictly isolated per origin (`https://<HOST_IP>:<PORT>`). When either the LAN IP or port changes, the remote browser sees a **new origin** whose `localStorage` does not contain the previously stored device token.
-  - **Expected recovery workflow:** Remote clients display the connection-loss warning on the old address. After the user navigates to the updated desktop URL (by scanning the updated QR code or entering the new IP/port manually), **TLS succeeds automatically** (because the new leaf chains to the already-trusted Local Root CA), and the device **must complete pairing again** on the new origin.
-  - **User documentation guidance:** User setup documentation must explicitly recommend assigning a **DHCP reservation or static LAN IP** on the router to prevent unexpected IP changes and avoid unnecessary re-pairing, and must clearly explain that IP or port changes require re-pairing.
-
-### 5.6 Legacy Browser Compatibility
-
-The iPhone 4S running iOS 9 Safari is a strict compatibility target.
-
-The TLS configuration must be validated on actual hardware.
-
-Requirements:
-
-- Use TLS 1.2 (alongside TLS 1.3 for modern clients) with Forward Secrecy cipher suites compatible with iOS 9 Safari (such as `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256`, `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`, `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`, `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` — supported natively by `rustls` default TLS 1.2 suites without weakening cryptography).
-- Require SHA-256 signatures and >= 2048-bit RSA or >= 256-bit ECDSA (P-256/P-384) keys to satisfy iOS 9 App Transport Security / Safari rules.
-- Do not globally weaken encryption for legacy compatibility.
-- Do not silently fall back to HTTP or WS.
-- Document unsupported browser or operating-system combinations and manual trust limitations.
-- Provide a clear compatibility error when secure communication cannot be established.
-
-Certificate trust behavior must be tested on iOS 9 Safari, Android Chrome, iPadOS Safari, Windows Chrome/Edge, and Linux Firefox/Chromium.
-
-### 5.7 Certificate Trust Implementation Constraint
-
-All implementations and documentation must respect browser security boundaries:
-
-- Ordinary browser JavaScript cannot inspect or override the browser's TLS certificate validation process.
-- QR fingerprint display is a visual verification aid during setup, not browser-level certificate pinning.
-- Any unresolved browser-specific TLS trust limitation discovered during Phase 3 or real-device testing must be documented explicitly and approved before modifying requirements.
+The iPhone 4S running iOS 9 Safari remains a strict frontend compatibility target (pure ES5, `XMLHttpRequest`, no `Promise`/`fetch`, no CSS Grid or CSS custom properties). Direct `http://` and `ws://` transport removes the iOS 9 CA profile installation barrier, while real-hardware verification on physical iPhone 4S / iOS 9 Safari remains required before claiming verified compatibility.
 
 ## 6. Authorization and Permission Levels
 

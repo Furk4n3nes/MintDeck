@@ -118,17 +118,6 @@
     }
   }
 
-  function renderCaInfo(caInfo) {
-    if (!caInfo) {
-      return;
-    }
-    setText("ca-algo", caInfo.algorithm);
-    setText("ca-subject", caInfo.subject);
-    setText("ca-sha256", caInfo.sha256_fingerprint);
-    setText("ca-not-before", caInfo.not_before_utc);
-    setText("ca-not-after", caInfo.not_after_utc);
-  }
-
   function populateInterfaces(interfaces, selectedValue) {
     var select = document.getElementById("iface-select");
     if (!select) {
@@ -175,8 +164,7 @@
       invoke("get_foundation_health"),
       invoke("get_settings"),
       invoke("get_server_status"),
-      invoke("list_network_interfaces"),
-      invoke("get_ca_certificate_info")
+      invoke("list_network_interfaces")
     ]);
 
     var info = results[0];
@@ -184,7 +172,6 @@
     var settings = results[2];
     var serverStatus = results[3];
     var interfaces = results[4];
-    var caInfo = results[5];
 
     setText("app-title", info.name);
     setText("app-phase", info.phase);
@@ -196,7 +183,6 @@
 
     renderServerStatus(serverStatus);
     populateInterfaces(interfaces || [], settings.network_interface);
-    renderCaInfo(caInfo);
 
     setText("db-ready", health.database_ready ? "Yes" : "No");
     setText("db-journal", health.database_journal_mode.toUpperCase());
@@ -218,7 +204,6 @@
   function wireControls(invoke) {
     var applyBtn = document.getElementById("btn-apply-iface");
     var refreshBtn = document.getElementById("btn-refresh-iface");
-    var exportBtn = document.getElementById("btn-export-ca");
     var selectEl = document.getElementById("iface-select");
 
     if (applyBtn && selectEl) {
@@ -250,26 +235,6 @@
           showError("Failed to refresh interfaces (" + formatError(err) + ").");
         } finally {
           refreshBtn.disabled = false;
-        }
-      });
-    }
-
-    if (exportBtn) {
-      exportBtn.addEventListener("click", async function () {
-        exportBtn.disabled = true;
-        clearError();
-        try {
-          var res = await invoke("export_ca_certificate");
-          if (res && res.exported) {
-            setText("ca-export-status", "Exported ca.crt to: " + res.path);
-            showInfo("Public Local Root CA certificate exported to " + res.path);
-          } else {
-            setText("ca-export-status", "CA certificate export cancelled.");
-          }
-        } catch (err) {
-          showError("Failed to export CA certificate (" + formatError(err) + ").");
-        } finally {
-          exportBtn.disabled = false;
         }
       });
     }

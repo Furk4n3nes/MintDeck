@@ -12,7 +12,7 @@ Its main components are:
 
 - A native desktop application built with **Tauri v2** (WebKitGTK 4.1 on Linux) and Rust.
 - An embedded backend running inside the desktop application process.
-- An encrypted LAN server using Axum, Tokio (single shared runtime), and TLS backed by a locally managed CA (HTTPS + WSS).
+- A local private-LAN server using Axum and Tokio (single shared runtime) over **HTTP + WebSocket (WS)**. MintDeck yalnızca kullanıcının özel yerel ağı içerisinde kullanılmak üzere tasarlanmıştır; ağ iletişimi HTTP + WebSocket üzerinden gerçekleştirilir; TLS, HTTPS, WSS ve sertifika yönetimi ürün kapsamında bulunmaz.
 - A single SQLite database (WAL mode).
 - A vanilla HTML, CSS, and JavaScript desktop frontend.
 - A browser-based remote dashboard for phones, tablets, and computers (ES5-compatible for iOS 9 Safari).
@@ -56,11 +56,11 @@ The following architectural decisions are approved and must be preserved.
 | Desktop framework | Tauri v2 (WebKitGTK 4.1 on Linux) |
 | Desktop frontend | Vanilla HTML, CSS, JavaScript |
 | Remote frontend | Vanilla HTML, CSS, JavaScript (pure ES5 for iOS 9 Safari) |
-| Embedded server | Axum (HTTPS + WSS via locally managed CA) |
+| Embedded server | Axum (HTTP + WS on private local IPv4 LAN; no TLS/HTTPS/WSS or certificates) |
 | Async runtime | Tokio (single shared runtime via `tauri::async_runtime`) |
 | Database | SQLite |
 | Database mode | WAL |
-| API | HTTPS REST + WSS WebSocket (remote `Viewer`/`Controller` & pairing); Tauri IPC (local Admin) |
+| API | HTTP REST + WS WebSocket (remote `Viewer`/`Controller` & pairing); Tauri IPC (local Admin) |
 | Packaging | Debian `.deb` |
 | Target systems | Linux Mint 22.x and Ubuntu 24.04 LTS and newer supported releases |
 
@@ -72,12 +72,12 @@ The following architectural decisions are approved and must be preserved.
 - Do not introduce an independent database server.
 - Use one SQLite database.
 - Remote clients must never access SQLite directly.
-- All protected remote communication must go through authenticated HTTPS REST or WSS WebSocket endpoints (only documented onboarding/pairing routes are unauthenticated).
+- All protected remote communication must go through authenticated HTTP REST or WS WebSocket endpoints (only documented onboarding/pairing routes are unauthenticated).
 - All Admin operations must go exclusively through local Tauri IPC commands and local desktop interfaces—never over remote LAN APIs.
 - Reuse the same monitoring pipeline for every connected device.
 - Do not create separate monitoring loops for individual clients.
 - Use Tauri commands and events for desktop frontend communication.
-- Use HTTPS REST and WSS WebSocket for remote client communication.
+- Use HTTP REST and WS WebSocket for remote client communication.
 
 ### 3.2 Forbidden unapproved architectural changes
 
@@ -293,7 +293,7 @@ Admin privileges belong exclusively to the local MintDeck desktop application.
 - First-time pairing requires manual local desktop approval (via Tauri IPC) with explicit `Viewer` or `Controller` role selection.
 - After approval, deliver a 256-bit cryptographically random device token (`<credential_id>.<secret>`) **exactly once** via `POST /api/v1/pairing/claim`, immediately invalidating `claim_secret` to prevent replay.
 - Store only `HMAC-SHA256(host_pepper, secret)` verifiers in SQLite (`host_pepper` stored outside SQLite with `0600` permissions); never store plaintext device tokens in SQLite.
-- Authenticate HTTPS REST via `Authorization: Bearer <TOKEN>` and WSS WebSocket via an initial `auth` message sent over WSS (never put tokens in URLs/query parameters).
+- Authenticate HTTP REST via `Authorization: Bearer <TOKEN>` and WS WebSocket via an initial `auth` message sent over WS (never put tokens in URLs/query parameters).
 - Expire pending pairing requests and rate-limit suspicious pairing or authentication attempts.
 
 ### 8.3 Dangerous operations
@@ -318,23 +318,20 @@ Every dangerous remote operation requires confirmation through the local desktop
 
 ### 8.5 Authentication and communication
 
-- Authenticate HTTPS REST and WSS WebSocket connections (initial `auth` frame over WSS).
+- Authenticate HTTP REST and WS WebSocket connections (initial `auth` frame over WS).
 - Validate authorization on every protected operation and enforce live role downgrades immediately on active WebSocket sessions.
 - Never trust client-provided roles or device IDs.
 - Never expose secrets in logs or backups.
 - Never store plaintext device credentials in SQLite.
 - Invalidate revoked device credentials and active WebSocket sessions immediately.
-- Do not silently fall back from HTTPS/WSS to insecure HTTP or WS.
+- Enforce strict HTTP `Host` and WebSocket `Origin` validation and never enable permissive CORS.
 
-### 8.6 TLS, Local CA, certificate transfer, and LAN IP lifecycle
+### 8.6 Private LAN HTTP/WS Transport & IP Lifecycle
 
-- Use a locally managed per-installation Certificate Authority (Local CA) issuing CA-signed per-host leaf certificates (`SAN: IP:<LAN_IP>`, SHA-256, RSA >= 2048-bit or ECDSA P-256, <= 365 days).
-- Keep the CA private key strictly on the desktop (`0600` permissions); **never export the CA private key** and exclude it from ordinary backups.
-- Support manual export of the **public** CA certificate for secure manual transfer and OS/browser certificate trust installation.
-- **Do NOT implement an HTTP certificate download helper.**
-- Do not assume every OS certificate installer displays a SHA-256 fingerprint (support separate trusted tool verification such as `openssl`/`sha256sum`, distinguish desktop display vs. OS installer vs. unverified iOS 9 behavior), do not claim ordinary browser JavaScript can inspect or pin arbitrary TLS certificates, and do not claim QR fingerprint display alone provides certificate pinning.
-- Preserve the approved **IP-only architecture** (`SAN: IP:<LAN_IP>`): handle DHCP LAN IP changes, multi-interface selection, manual port changes, atomic leaf replacement, and old leaf key cleanup explicitly per `SECURITY.md` §5.5.1; document that router DHCP reservation / static IP is recommended and IP or port changes require re-pairing; keep mDNS/`.local` discovery and device re-link flows out of current scope.
-- Document OS- and browser-specific trust installation steps and limitations (especially iOS 9 Safari) and validate the TLS design technically in Phase 3 before dependent implementation.
+- **MintDeck yalnızca kullanıcının özel yerel ağı içerisinde kullanılmak üzere tasarlanmıştır. Ağ iletişimi HTTP + WebSocket üzerinden gerçekleştirilir. TLS, HTTPS, WSS ve sertifika yönetimi ürün kapsamında bulunmaz.**
+- **HTTP security boundary:** HTTP/WS traffic is **unencrypted**. Authentication tokens, pairing secrets, and other sensitive data can be observed or modified by an attacker on the same LAN. HMAC protects stored credential verification/integrity but does **not** encrypt network traffic.
+- Bind strictly to the selected private IPv4 interface (never `0.0.0.0`, no internet exposure or port forwarding).
+- Handle DHCP LAN IP changes, multi-interface selection, and manual port changes explicitly; document that router DHCP reservation / static IP is recommended and IP or port changes require re-pairing; keep mDNS/`.local` discovery and device re-link flows out of current scope.
 
 ## 9. Performance Rules
 
@@ -364,7 +361,7 @@ Never sacrifice stability or security merely to improve a benchmark.
 - Use parameterized queries.
 - Handle database errors explicitly.
 - Avoid unnecessary transactions.
-- Use a consistent backup mechanism (SQLite online backup API into a staging copy that strips `device_credentials` and `pairing_requests` rows, and excludes private TLS/CA keys and the host pepper key).
+- Use a consistent backup mechanism (SQLite online backup API into a staging copy that strips `device_credentials` and `pairing_requests` rows, and excludes the host pepper key).
 - Never copy a live SQLite database without accounting for WAL state.
 - Preserve user data during normal application updates and uninstall operations.
 - Require explicit user confirmation for complete local data deletion (via local desktop option or documented user-run cleanup, not `.deb` scripts deleting `$HOME`).

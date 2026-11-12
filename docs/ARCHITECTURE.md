@@ -422,21 +422,23 @@ Frontend architecture must:
 - Provide CSS fallbacks and avoid CSS Grid entirely; use deterministic JS-calculated coordinate layout (for `1x1`, `2x1`, `1x2`, `2x2` tiles) and `-webkit-` prefixed Flexbox fallbacks where appropriate.
 - Avoid mandatory dependencies on unsupported browser APIs (HTML5 Fullscreen API and Screen Wake Lock API do not exist on iOS 9; guide users to Add to Home Screen and manual Auto-Lock settings).
 - Implement `wss://` with client-side `ping`/`pong` watchdog and `focus`/`pageshow`/`visibilitychange` reconnect triggers to recover from iOS background suspension.
-- Never claim that browser JavaScript can inspect or pin TLS certificates; rely on OS-level Local CA trust.
+- Direct `http://` and `ws://` LAN connectivity without certificate setup.
 - Test on actual iPhone 4S / iOS 9 Safari hardware.
 
 Modern desktop browsers may receive enhanced presentation, but core dashboard functionality must remain available on iOS 9.
 
 # 5. Communication Architecture
 
+> **MintDeck yalnızca kullanıcının özel yerel ağı içerisinde kullanılmak üzere tasarlanmıştır. Ağ iletişimi HTTP + WebSocket üzerinden gerçekleştirilir. TLS, HTTPS, WSS ve sertifika yönetimi ürün kapsamında bulunmaz.**
+
 Two communication boundaries exist:
 
-- **Local desktop administration (Admin):** Tauri IPC commands and events between the local desktop frontend and Rust backend (pairing approval/rejection, device management, role changes, revocation, dangerous-action approval/rejection, dashboard designer CRUD, settings, public CA export, backup/restore, explicit complete local data deletion, and audit log viewing).
-- **Remote LAN clients (`Viewer` and `Controller`):** HTTPS REST API and WSS WebSocket hosted by the embedded Axum server.
+- **Local desktop administration (Admin):** Tauri IPC commands and events between the local desktop frontend and Rust backend (pairing approval/rejection, device management, role changes, revocation, dangerous-action approval/rejection, dashboard designer CRUD, settings, backup/restore, explicit complete local data deletion, and audit log viewing).
+- **Remote LAN clients (`Viewer` and `Controller`):** HTTP REST API and WS WebSocket hosted by the embedded Axum server on the selected private IPv4 interface.
 
-## 5.1 Remote HTTPS REST API
+## 5.1 Remote HTTP REST API
 
-HTTPS REST is used for remote request/response operations. Local-only Admin operations are never exposed here.
+HTTP REST is used for remote request/response operations. Local-only Admin operations are never exposed here.
 
 Main responsibility groups:
 
@@ -451,9 +453,9 @@ Main responsibility groups:
 
 Exact endpoint names, HTTP methods, payloads, authentication rules, and status codes are defined in `API_SPECIFICATION.md`.
 
-## 5.2 Remote WSS WebSocket
+## 5.2 Remote WS WebSocket
 
-WSS WebSocket (`/api/v1/ws`) is used for authenticated persistent real-time communication.
+WS WebSocket (`/api/v1/ws`) is used for persistent real-time communication on the private local network.
 
 Client-to-Server messages:
 

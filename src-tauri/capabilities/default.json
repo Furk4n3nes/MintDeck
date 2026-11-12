@@ -1,11 +1,10 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "identifier": "default",
-  "description": "Least-privilege Phase 3 desktop capability (event listen/unlisten and CA save dialog only)",
+  "description": "Least-privilege desktop capability (event listen/unlisten only)",
   "windows": ["main"],
   "permissions": [
     "core:event:allow-listen",
-    "core:event:allow-unlisten",
-    "dialog:allow-save"
+    "core:event:allow-unlisten"
   ]
 }

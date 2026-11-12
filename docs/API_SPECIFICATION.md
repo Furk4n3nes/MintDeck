@@ -23,15 +23,17 @@ Local administrative operations (Admin role) are **never** exposed over the LAN 
 
 ## 2. General API Rules
 
-### 2.1 Base URL and Transport Security
+### 2.1 Base URL and Private LAN Transport
 
-Default HTTPS REST base address:
+> **MintDeck yalnızca kullanıcının özel yerel ağı içerisinde kullanılmak üzere tasarlanmıştır. Ağ iletişimi HTTP + WebSocket üzerinden gerçekleştirilir. TLS, HTTPS, WSS ve sertifika yönetimi ürün kapsamında bulunmaz.**
 
-`https://<HOST_IP>:<PORT>/api/v1`
+Default HTTP REST base address:
 
-Default WSS WebSocket endpoint:
+`http://<HOST_IP>:<PORT>/api/v1`
 
-`wss://<HOST_IP>:<PORT>/api/v1/ws`
+Default WS WebSocket endpoint:
+
+`ws://<HOST_IP>:<PORT>/api/v1/ws`
 
 Default port:
 
@@ -39,14 +41,13 @@ Default port:
 
 The host IP and port must be configurable through local desktop application settings.
 
-The server must bind to the selected LAN interface by default. Binding to all interfaces must require an explicit configuration decision.
+The server binds strictly to the selected private IPv4 LAN interface and unconditionally refuses `0.0.0.0`.
 
-Transport security and network change rules:
+Transport and network change rules:
 
-- All REST and WebSocket communication must use TLS (HTTPS and WSS) backed by MintDeck's locally managed Certificate Authority (CA).
-- Plain HTTP and WS must not be used for authenticated communication, and there must be no silent fallback to unencrypted transport.
-- MintDeck must **not** expose an HTTP certificate download helper. Public CA certificate export is performed manually from the desktop application (see `SECURITY.md` §5.4).
-- When the bound LAN IP or port changes (DHCP lease change, manual interface change, or manual port change), the server notifies connected WebSocket clients via `server.warning` where reachable, closes active WebSocket sessions cleanly, and rebinds to the new address/port (regenerating the leaf certificate signed by the existing Local CA when the IP changes). Under the approved **IP-only architecture** (Decision B — Option 1), browser `localStorage` is origin-scoped (`https://<HOST_IP>:<PORT>`), so navigating to a new IP or port starts a fresh browser origin and **requires re-pairing** (user documentation recommends a router DHCP reservation or static LAN IP). mDNS/`.local` discovery and device re-link flows are out of current scope.
+- All remote REST and WebSocket communication uses plain HTTP and WS on the user's private local network. HTTP/WS traffic is **unencrypted** (see `SECURITY.md` §5.2).
+- Every HTTP request must carry a valid `Host: <HOST_IP>:<PORT>` header; every WebSocket upgrade must carry a valid `Origin: http://<HOST_IP>:<PORT>` header. Permissive CORS is not enabled.
+- When the bound LAN IP or port changes, the server closes active WebSocket sessions cleanly and rebinds to the new address/port. Because browser `localStorage` is origin-scoped (`http://<HOST_IP>:<PORT>`), navigating to a new IP or port starts a fresh browser origin and requires re-pairing (a router DHCP reservation or static LAN IP is recommended). mDNS/`.local` discovery and device re-link flows are out of current scope.
 
 ### 2.2 Data Format
 

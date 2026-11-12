@@ -20,9 +20,10 @@
     <section id="info-banner" class="info-banner hidden" role="status"></section>
 
     <section id="section-server-status" class="card" aria-labelledby="server-heading">
-      <h2 id="server-heading">Embedded LAN Server (HTTPS / WSS)</h2>
+      <h2 id="server-heading">Embedded LAN Server (HTTP / WS)</h2>
       <dl class="kv-grid">
         <dt>Status</dt><dd id="srv-status" class="status-muted">—</dd>
+        <dt>Transport</dt><dd id="srv-transport">HTTP + WebSocket (unencrypted, private local LAN)</dd>
         <dt>Bound Address</dt><dd id="srv-bind">—</dd>
         <dt>Active Interface</dt><dd id="srv-active-iface">—</dd>
         <dt>Configured Port</dt><dd id="srv-port">—</dd>
@@ -37,21 +38,6 @@
         </select>
         <button type="button" id="btn-apply-iface" class="btn btn-primary">Apply Interface</button>
         <button type="button" id="btn-refresh-iface" class="btn btn-secondary">Refresh</button>
-      </div>
-    </section>
-
-    <section id="section-tls-ca" class="card" aria-labelledby="ca-heading">
-      <h2 id="ca-heading">Local Root CA Certificate</h2>
-      <dl class="kv-grid">
-        <dt>Algorithm</dt><dd id="ca-algo">—</dd>
-        <dt>Subject</dt><dd id="ca-subject">—</dd>
-        <dt>SHA-256 Fingerprint</dt><dd id="ca-sha256" class="fingerprint selectable">—</dd>
-        <dt>Valid From (UTC)</dt><dd id="ca-not-before">—</dd>
-        <dt>Valid Until (UTC)</dt><dd id="ca-not-after">—</dd>
-      </dl>
-      <div class="control-row">
-        <button type="button" id="btn-export-ca" class="btn btn-primary">Export CA Certificate (ca.crt)</button>
-        <span id="ca-export-status" class="hint-text">Only the public CA certificate (ca.crt) is exported.</span>
       </div>
     </section>
 

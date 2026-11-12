@@ -142,39 +142,32 @@ Exit criteria:
 - Server and database resources are released correctly.
 - Behavior is verified on Linux Mint 22.x Cinnamon.
 
-### Phase 3 – Embedded HTTPS/WSS Server, Local CA TLS, and Network Foundation
+### Phase 3 – Embedded HTTP/WS LAN Server and Network Foundation
 
-**Goal:** Establish and technically validate the encrypted LAN communication infrastructure (HTTPS + WSS backed by a locally managed CA) before building remote pairing or dashboard clients.
+**Goal:** Establish and validate the private local-network HTTP + WebSocket communication infrastructure before building remote pairing or dashboard clients.
+
+> **MintDeck yalnızca kullanıcının özel yerel ağı içerisinde kullanılmak üzere tasarlanmıştır. Ağ iletişimi HTTP + WebSocket üzerinden gerçekleştirilir. TLS, HTTPS, WSS ve sertifika yönetimi ürün kapsamında bulunmaz.**
 
 Tasks:
 
-- Embed the Axum server inside the Tauri v2 application process using the single shared Tokio runtime (`tauri::async_runtime`).
-- Implement the locally managed per-installation Certificate Authority (Local CA) keeping the CA private key strictly on the desktop (`0600` permissions, never exported, excluded from backups).
-- Generate and manage CA-signed per-host server leaf certificates under the approved **IP-only architecture** (`SAN: IP:<LAN_IP>`, `EKU: serverAuth`, SHA-256, RSA >= 2048-bit or ECDSA P-256, <= 365 days), including atomic leaf replacement, old leaf key cleanup, same-IP renewal, DHCP LAN IP change renewal, multi-interface default filtering (excluding loopback/virtual bridges), manual interface change rebind, and manual port change rebind (without regenerating the leaf cert; documenting in user docs that router DHCP reservation / static IP is recommended and that IP/port changes require re-pairing due to browser origin isolation). mDNS/`.local` and device re-link flows remain out of current scope.
-- Configure TLS termination (`rustls` / `tokio-rustls` supporting TLS 1.2 + 1.3 with iOS 9-compatible ECDHE-GCM cipher suites) for both HTTPS and WSS, with zero silent HTTP/WS fallback.
-- Implement desktop certificate metadata display (SHA-256 fingerprint, exported file SHA-256 checksum, Subject, Serial Number, Validity, plus optional legacy SHA-1 labeled display-only) and manual **public** CA certificate export (`.crt`/`.cer`/`.mobileconfig`); **do NOT implement an HTTP certificate download helper**.
-- Document and technically validate manual CA certificate transfer, external trusted tool verification (`openssl`/`sha256sum`) for OS installers that omit SHA-256, actual iOS 9 profile installer UI fields on real hardware, and OS/browser trust installation on target browsers (especially iOS 9 Safari `https://` and `wss://`, Android Chrome, and Linux/Windows browsers).
-- Implement configurable network interface selection and server port binding (reporting port conflicts or unavailable interfaces clearly).
-- Implement public onboarding vs. authenticated HTTPS REST API routing (strictly excluding all local-only Admin endpoints).
-- Implement the WSS WebSocket endpoint (`/api/v1/ws`) with per-session cancellation tokens and bounded channels.
-- Serve static remote dashboard files over HTTPS.
-- Add connection lifecycle management, server status reporting, and graceful server shutdown.
-- Add network error handling.
+- Embed the Axum HTTP/WS server inside the Tauri v2 application process using the single shared Tokio runtime (`tauri::async_runtime`).
+- Implement IPv4-only LAN interface discovery and deterministic selection (auto-select single physical interface; `SelectionRequired` on multiple physical interfaces; `InterfaceUnavailable` when none; unconditionally refuse `0.0.0.0`).
+- Handle DHCP LAN IP changes, manual interface selection, and manual port binding (reporting `EADDRINUSE` as `BindFailed` without silently switching ports; documenting that router DHCP reservation / static IP is recommended and IP/port changes require re-pairing).
+- Enforce strict HTTP `Host` header validation (`<BOUND_IP>:<PORT>`), strict WebSocket `Origin` validation (`http://<BOUND_IP>:<PORT>`), zero CORS middleware, 64 KiB body/message limits, 15s HTTP request timeout, 45s WebSocket idle timeout, and `Semaphore(64)` concurrent connection cap.
+- Implement `GET /api/v1/health`, `GET /dashboard` (ES5-compatible LAN test page), and `GET /api/v1/ws` (JSON ping/pong heartbeat) without any certificate dependencies.
+- Wire non-blocking controlled shutdown (`SIGTERM`/`SIGINT` + tray Quit) stopping the HTTP/WS server and releasing the TCP port before running SQLite `PRAGMA wal_checkpoint(TRUNCATE)`.
 
 Expected output:
 
-- A LAN-accessible HTTPS/WSS server hosted by the desktop application backed by a locally managed CA.
-- Validated manual public CA export and OS certificate trust across target browsers including iOS 9 Safari.
-- Working encrypted REST and WebSocket communication without HTTP/WS fallback.
+- A private-LAN HTTP/WS server hosted by the desktop application requiring zero certificates.
+- Working HTTP REST and WS WebSocket communication with strict `Host`/`Origin` validation and clean shutdown.
 
 Exit criteria:
 
-- TLS architecture is technically validated on real target browsers (including iOS 9 Safari `wss://` over OS-trusted Local CA).
-- Public CA certificate can be exported manually and CA private key is never exported; no HTTP certificate download helper exists.
-- A second device on the same network can reach the server over HTTPS and WSS after manual CA trust.
-- REST endpoints and WebSocket connections operate cleanly over TLS with no silent HTTP/WS fallback.
+- Server starts cleanly on the selected IPv4 interface without any certificate files or setup.
+- REST endpoints and WebSocket connections operate cleanly over HTTP/WS with strict `Host`/`Origin` and resource limits.
 - No local-only Admin operations are exposed on the LAN server.
-- Server configuration is persisted and server shuts down cleanly with the desktop application.
+- Server configuration is persisted and server shuts down cleanly before SQLite WAL checkpoint.
 - No separate daemon or system service is required.
 
 ### Phase 4 – Database and Configuration Management

@@ -44,11 +44,11 @@ The project prioritizes low resource consumption, security, reliability and comp
 | Desktop framework | Tauri v2 (WebKitGTK 4.1 on Linux) |
 | Frontend | Vanilla HTML, CSS and JavaScript |
 | Backend | Embedded Rust backend |
-| HTTP/HTTPS server | Axum (TLS via locally managed CA) |
+| HTTP server | Axum (HTTP + WebSocket on private local IPv4 LAN; no TLS/HTTPS/WSS or certificates) |
 | Async runtime | Tokio |
 | Database | SQLite |
 | Database mode | WAL |
-| Communication | REST API (HTTPS) + WebSocket (WSS) for remote clients; Tauri IPC for local desktop |
+| Communication | REST API (HTTP) + WebSocket (WS) for remote clients; Tauri IPC for local desktop |
 | Desktop package | DEB |
 
 No frontend framework such as React, Vue or Angular will be used.
@@ -91,7 +91,7 @@ The exact labels may be localized.
 When the user selects Quit:
 
 - Monitoring tasks must stop.
-- The HTTPS/WSS server must shut down.
+- The HTTP/WS server must shut down.
 - WebSocket connections must close.
 - Background tasks must terminate.
 - Database connections must close safely.
@@ -321,12 +321,13 @@ Actions must support:
 
 ## 7.1 Network access and transport security
 
-- Remote devices connect through the local network over encrypted transport (HTTPS for REST and WSS for WebSocket).
+- **MintDeck yalnızca kullanıcının özel yerel ağı içerisinde kullanılmak üzere tasarlanmıştır. Ağ iletişimi HTTP + WebSocket üzerinden gerçekleştirilir. TLS, HTTPS, WSS ve sertifika yönetimi ürün kapsamında bulunmaz.**
+- Remote devices connect through the user's private local network over unencrypted HTTP (REST) and WS (WebSocket) bound strictly to the selected local IPv4 interface (never `0.0.0.0`).
 - Plain HTTP and WS must not be used for authenticated communication, and there must be no silent unencrypted fallback.
 - LAN access is enabled by default.
 - Internet exposure is disabled by default.
 - Automatic and manual network interface/port configuration must be supported.
-- MintDeck uses a locally managed Certificate Authority (CA) whose private key remains strictly on the desktop application. The desktop application supports exporting the public CA certificate for secure manual transfer and OS-level trust installation (no HTTP certificate download helper is provided).
+- No certificate authority, server certificate, or client certificate installation is required or supported. HTTP/WS traffic is unencrypted; see `docs/SECURITY.md` for LAN transport risk boundaries.
 
 ## 7.2 QR pairing
 
@@ -353,7 +354,7 @@ After approval, a 256-bit cryptographically random device-specific token is deli
 
 ## 7.4 Subsequent connections
 
-- Previously approved devices authenticate using their device-specific token (`Authorization: Bearer` for HTTPS REST; initial `auth` message over WSS for WebSocket).
+- Previously approved devices authenticate using their device-specific token (`Authorization: Bearer` for HTTP REST; initial `auth` message over WS for WebSocket).
 - Repeated manual approval must not be necessary unless access is revoked or credentials become invalid.
 
 ## 7.5 Device management
@@ -727,7 +728,7 @@ Database access must be managed through a centralized module.
 ## 15.5 Communication
 
 - Local desktop frontend ↔ Rust backend: Tauri IPC commands and events (used for all Admin operations, settings, dashboard design, pairing approval, dangerous-action confirmation, and local monitoring display).
-- Remote clients ↔ Embedded Axum server: REST API (HTTPS) and WebSocket (WSS).
+- Remote clients ↔ Embedded Axum server: REST API (HTTP) and WebSocket (WS) on private local IPv4 LAN.
   - REST is used for pairing initiation/status/claim, dashboard retrieval, monitoring snapshots/history, and permitted action requests/status.
   - WebSocket is used for live monitoring updates, connection status, dashboard refresh notifications, permitted action execution/results, and cancellation of a device's own pending action (`action.cancel`).
   - Local-only Admin management operations must never be exposed via remote REST or WebSocket endpoints.

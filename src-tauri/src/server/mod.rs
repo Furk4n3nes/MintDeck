@@ -1,22 +1,20 @@
-//! Embedded HTTPS/WSS LAN server manager for MintDeck (Phase 3).
+//! Embedded HTTP/WS LAN server manager for MintDeck (Phase 3).
 //!
 //! Architecture & security guarantees:
 //! - Runs on the existing shared Tokio runtime (never spawns a second runtime)
+//! - Private home LAN HTTP + WebSocket (no TLS/HTTPS/WSS or certificates)
 //! - IPv4-only binding to a specific selected address (never `0.0.0.0`)
 //! - `ServerStatus::Running` is reported **only** after `TcpListener::bind` succeeds
 //! - Never silently changes port on `EADDRINUSE` (`ServerStatus::BindFailed`)
-//! - Enforces a `Semaphore(64)` concurrent connection cap **before** TLS handshake
-//! - Enforces a 5-second TLS handshake timeout
-//! - Uses `hyper_util::server::conn::http1::Builder` + `GracefulShutdown` with
-//!   WebSocket upgrade support and clean socket release on `stop().await`
+//! - Enforces a `Semaphore(64)` concurrent connection cap
+//! - Uses `hyper::server::conn::http1::Builder` with WebSocket upgrade support
+//!   and clean socket release on `stop().await`
 
 pub mod http;
 pub mod network;
-pub mod tls;
 pub mod ws;
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -31,20 +29,16 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
 use crate::error::{AppError, AppResult};
-use crate::security::pki::{self, CaCertificateInfo};
 use crate::server::http::{build_router, HttpServerState};
 use crate::server::network::{InterfaceSelection, NetworkInterfaceInfo};
 
-/// Maximum concurrent TCP/TLS/WS connections accepted by the embedded server.
+/// Maximum concurrent TCP/HTTP/WS connections accepted by the embedded server.
 pub const MAX_CONCURRENT_CONNECTIONS: usize = 64;
-
-/// Maximum time allowed to complete a TLS handshake before dropping the socket.
-pub const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Maximum time to wait for in-flight HTTP/WS connections to drain on shutdown.
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Honest lifecycle state of the embedded HTTPS/WSS LAN server.
+/// Honest lifecycle state of the embedded HTTP/WS LAN server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerStatus {
@@ -74,7 +68,7 @@ impl ServerStatus {
         match self {
             Self::Stopped => "Stopped",
             Self::Starting => "Starting...",
-            Self::Running => "Running (HTTPS/WSS)",
+            Self::Running => "Running (HTTP/WS – Local LAN)",
             Self::BindFailed => "Bind Failed",
             Self::InterfaceUnavailable => "Interface Unavailable",
             Self::SelectionRequired => "Interface Selection Required",
@@ -102,7 +96,6 @@ pub struct ServerStatusSnapshot {
 #[derive(Debug, Clone, Copy)]
 pub struct ServerLimits {
     pub max_concurrent_connections: usize,
-    pub tls_handshake_timeout: Duration,
     pub ws_idle_timeout: Duration,
 }
 
@@ -110,7 +103,6 @@ impl Default for ServerLimits {
     fn default() -> Self {
         Self {
             max_concurrent_connections: MAX_CONCURRENT_CONNECTIONS,
-            tls_handshake_timeout: TLS_HANDSHAKE_TIMEOUT,
             ws_idle_timeout: ws::DEFAULT_WS_IDLE_TIMEOUT,
         }
     }
@@ -123,20 +115,17 @@ struct RunningServerHandle {
     bound_interface: String,
 }
 
-/// Manages the lifecycle of the single embedded HTTPS/WSS LAN server.
+/// Manages the lifecycle of the single embedded HTTP/WS LAN server.
 pub struct ServerManager {
-    certs_dir: PathBuf,
     limits: ServerLimits,
     status: RwLock<ServerStatusSnapshot>,
-    ca_info: RwLock<Option<CaCertificateInfo>>,
     running: AsyncMutex<Option<RunningServerHandle>>,
 }
 
 impl ServerManager {
-    /// Creates a new [`ServerManager`] using the given certificate directory.
-    pub fn new(certs_dir: PathBuf, configured_port: u16, configured_interface: String) -> Self {
+    /// Creates a new [`ServerManager`] with default Phase 3 limits.
+    pub fn new(configured_port: u16, configured_interface: String) -> Self {
         Self::with_limits(
-            certs_dir,
             configured_port,
             configured_interface,
             ServerLimits::default(),
@@ -145,7 +134,6 @@ impl ServerManager {
 
     /// Creates a new [`ServerManager`] with custom limits (used by integration tests).
     pub fn with_limits(
-        certs_dir: PathBuf,
         configured_port: u16,
         configured_interface: String,
         limits: ServerLimits,
@@ -163,35 +151,10 @@ impl ServerManager {
         };
 
         Self {
-            certs_dir,
             limits,
             status: RwLock::new(initial),
-            ca_info: RwLock::new(None),
             running: AsyncMutex::new(None),
         }
-    }
-
-    /// Ensures the Local Root CA exists on disk and caches its public metadata.
-    pub fn ensure_ca_initialized(&self) -> AppResult<CaCertificateInfo> {
-        let (_, _, info) = pki::load_or_create_ca(&self.certs_dir)?;
-        if let Ok(mut guard) = self.ca_info.write() {
-            *guard = Some(info.clone());
-        }
-        Ok(info)
-    }
-
-    /// Returns cached or freshly loaded public Root CA metadata (SHA-256 fingerprint, dates).
-    pub fn ca_info(&self) -> AppResult<CaCertificateInfo> {
-        if let Ok(guard) = self.ca_info.read() {
-            if let Some(info) = guard.as_ref() {
-                return Ok(info.clone());
-            }
-        }
-        self.ensure_ca_initialized()
-    }
-
-    pub fn certs_dir(&self) -> &PathBuf {
-        &self.certs_dir
     }
 
     /// Returns the current honest server status snapshot.
@@ -225,7 +188,7 @@ impl ServerManager {
     }
 
     /// Resolves the LAN IPv4 interface using `configured_interface` and starts
-    /// (or restarts) the embedded HTTPS/WSS server.
+    /// (or restarts) the embedded HTTP/WS server.
     pub async fn start_with_discovery(
         &self,
         configured_port: u16,
@@ -279,7 +242,7 @@ impl ServerManager {
                             ip = %iface.ipv4,
                             port = configured_port,
                             error = %err,
-                            "Embedded HTTPS/WSS server failed to start"
+                            "Embedded HTTP/WS server failed to start"
                         );
                         self.status_snapshot()
                     }
@@ -325,7 +288,7 @@ impl ServerManager {
         }
     }
 
-    /// Starts (or restarts) the embedded HTTPS/WSS server bound strictly to
+    /// Starts (or restarts) the embedded HTTP/WS server bound strictly to
     /// `bind_ip:port` (never `0.0.0.0`).
     ///
     /// Note: `127.0.0.1` is accepted by this low-level method for automated
@@ -359,49 +322,7 @@ impl ServerManager {
             last_error: None,
         });
 
-        // 1. Ensure Root CA + IP-SAN leaf certificate are valid for `bind_ip`.
-        let material = match pki::ensure_server_tls_material(&self.certs_dir, bind_ip) {
-            Ok(mat) => {
-                if let Ok(mut guard) = self.ca_info.write() {
-                    *guard = Some(mat.ca_info.clone());
-                }
-                mat
-            }
-            Err(err) => {
-                self.update_status(ServerStatusSnapshot {
-                    status: ServerStatus::BindFailed,
-                    status_code: ServerStatus::BindFailed.as_str(),
-                    display_text: ServerStatus::BindFailed.display_text(),
-                    bound_ip: None,
-                    bound_interface: Some(interface_name.to_string()),
-                    configured_port: port,
-                    configured_interface: configured_interface.to_string(),
-                    dashboard_url: None,
-                    last_error: Some(format!("TLS certificate initialization failed: {err}")),
-                });
-                return Err(err);
-            }
-        };
-
-        let tls_acceptor = match tls::build_tls_acceptor(material) {
-            Ok(acceptor) => acceptor,
-            Err(err) => {
-                self.update_status(ServerStatusSnapshot {
-                    status: ServerStatus::BindFailed,
-                    status_code: ServerStatus::BindFailed.as_str(),
-                    display_text: ServerStatus::BindFailed.display_text(),
-                    bound_ip: None,
-                    bound_interface: Some(interface_name.to_string()),
-                    configured_port: port,
-                    configured_interface: configured_interface.to_string(),
-                    dashboard_url: None,
-                    last_error: Some(format!("TLS configuration failed: {err}")),
-                });
-                return Err(err);
-            }
-        };
-
-        // 2. Bind TcpListener strictly to `bind_ip:port` (never 0.0.0.0).
+        // Bind TcpListener strictly to `bind_ip:port` (never 0.0.0.0).
         let requested_addr = SocketAddrV4::new(bind_ip, port);
         let listener = match TcpListener::bind(SocketAddr::V4(requested_addr)).await {
             Ok(l) => l,
@@ -455,7 +376,7 @@ impl ServerManager {
         let limits = self.limits;
         let accept_shutdown = shutdown_token.clone();
         let accept_task = tokio::spawn(async move {
-            run_accept_loop(listener, tls_acceptor, router, limits, accept_shutdown).await;
+            run_accept_loop(listener, router, limits, accept_shutdown).await;
         });
 
         let mut running_guard = self.running.lock().await;
@@ -467,7 +388,7 @@ impl ServerManager {
         });
         drop(running_guard);
 
-        let dashboard_url = format!("https://{bind_ip}:{actual_port}/dashboard");
+        let dashboard_url = format!("http://{bind_ip}:{actual_port}/dashboard");
         let snapshot = self.update_status(ServerStatusSnapshot {
             status: ServerStatus::Running,
             status_code: ServerStatus::Running.as_str(),
@@ -485,13 +406,13 @@ impl ServerManager {
             bind_ip = %bind_ip,
             port = actual_port,
             dashboard_url = %dashboard_url,
-            "Embedded HTTPS/WSS server started"
+            "Embedded HTTP/WS server started"
         );
 
         Ok(snapshot)
     }
 
-    /// Gracefully stops the embedded HTTPS/WSS server, sends WebSocket Close
+    /// Gracefully stops the embedded HTTP/WS server, sends WebSocket Close
     /// frames, drains active connections, awaits the accept loop task, and
     /// releases the bound TCP socket before returning.
     ///
@@ -521,7 +442,7 @@ impl ServerManager {
 
         info!(
             bind_addr = %handle.bound_addr,
-            "Stopping embedded HTTPS/WSS server"
+            "Stopping embedded HTTP/WS server"
         );
         handle.shutdown_token.cancel();
 
@@ -541,7 +462,7 @@ impl ServerManager {
             last_error: None,
         });
 
-        info!("Embedded HTTPS/WSS server stopped and socket released");
+        info!("Embedded HTTP/WS server stopped and socket released");
     }
 
     fn update_status(&self, snapshot: ServerStatusSnapshot) -> ServerStatusSnapshot {
@@ -554,7 +475,6 @@ impl ServerManager {
 
 async fn run_accept_loop(
     listener: TcpListener,
-    tls_acceptor: tokio_rustls::TlsAcceptor,
     router: axum::Router,
     limits: ServerLimits,
     shutdown_token: CancellationToken,
@@ -579,12 +499,12 @@ async fn run_accept_loop(
             }
         };
 
-        // Acquire concurrent connection permit BEFORE starting TLS handshake.
+        // Acquire concurrent connection permit before spawning connection task.
         let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
             warn!(
                 peer = %peer_addr,
                 limit = limits.max_concurrent_connections,
-                "Connection limit reached; dropping TCP connection before TLS handshake"
+                "Connection limit reached; dropping incoming TCP connection"
             );
             drop(tcp_stream);
             continue;
@@ -592,9 +512,7 @@ async fn run_accept_loop(
 
         let _ = tcp_stream.set_nodelay(true);
 
-        let acceptor = tls_acceptor.clone();
         let svc = TowerToHyperService::new(router.clone());
-        let handshake_timeout = limits.tls_handshake_timeout;
         let conn_shutdown = shutdown_token.clone();
         let _conn_drain_guard = drain_tx.clone();
 
@@ -602,24 +520,7 @@ async fn run_accept_loop(
             let _permit = permit;
             let _drain_guard = _conn_drain_guard;
 
-            let tls_stream =
-                match tokio::time::timeout(handshake_timeout, acceptor.accept(tcp_stream)).await {
-                    Ok(Ok(stream)) => stream,
-                    Ok(Err(err)) => {
-                        debug!(peer = %peer_addr, error = %err, "TLS handshake failed");
-                        return;
-                    }
-                    Err(_) => {
-                        debug!(
-                            peer = %peer_addr,
-                            timeout_ms = handshake_timeout.as_millis() as u64,
-                            "TLS handshake timed out"
-                        );
-                        return;
-                    }
-                };
-
-            let io = TokioIo::new(tls_stream);
+            let io = TokioIo::new(tcp_stream);
             let conn = http1::Builder::new()
                 .serve_connection(io, svc)
                 .with_upgrades();

@@ -1,7 +1,5 @@
-//! Security and Local CA PKI module.
+//! Security module.
 //!
-//! Phase 3 implements the Locally Managed Certificate Authority (ECDSA P-256 +
-//! SHA-256), leaf server certificate lifecycle, and secure `ca.crt` export.
+//! MintDeck operates strictly on the user's private local network over
+//! unencrypted HTTP + WebSocket (no TLS/HTTPS/WSS or certificate management).
 //! Device pairing, `claim_secret`, and token authentication belong to Phase 7.
-
-pub mod pki;

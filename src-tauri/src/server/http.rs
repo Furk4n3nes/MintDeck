@@ -1,4 +1,4 @@
-//! Axum 0.8 HTTPS router and strict HTTP security middleware for Phase 3.
+//! Axum 0.8 HTTP router and strict HTTP security middleware for Phase 3.
 //!
 //! Enforces:
 //! - Strict `Host` header validation (`<BOUND_IP>:<PORT>`)
@@ -52,7 +52,7 @@ impl HttpServerState {
         ws_idle_timeout: Duration,
     ) -> Self {
         let expected_host = format!("{bind_ip}:{port}");
-        let expected_origin = format!("https://{expected_host}");
+        let expected_origin = format!("http://{expected_host}");
         Self {
             bind_ip,
             port,

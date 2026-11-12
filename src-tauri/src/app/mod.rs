@@ -15,7 +15,6 @@ use tracing::{error, info};
 use crate::app::lifecycle::{LifecycleCoordinator, ShutdownReport, WindowCloseDecision};
 use crate::database::Database;
 use crate::error::{AppError, AppResult};
-use crate::security::pki::{self, CaCertificateInfo};
 use crate::server::{ServerManager, ServerStatusSnapshot};
 use crate::settings::{self, AppSettings};
 
@@ -72,31 +71,25 @@ pub struct AppState {
 
 impl AppState {
     /// Initializes SQLite at the XDG Base Directory path, loads validated
-    /// settings, and prepares the Local CA + embedded server manager.
+    /// settings, and prepares the embedded HTTP/WS server manager.
     pub fn initialize() -> AppResult<Self> {
         let database = Database::initialize_default()?;
-        let certs_dir = pki::resolve_certs_dir()?;
-        Self::from_database(database, certs_dir)
+        Self::from_database(database)
     }
 
-    /// Initializes SQLite at an explicit path with a sibling `certs/` directory
-    /// (used by automated tests).
+    /// Initializes SQLite at an explicit path (used by automated tests).
     pub fn initialize_at(db_path: PathBuf) -> AppResult<Self> {
-        let certs_dir = db_path
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .join(pki::CERTS_DIR_NAME);
         let database = Database::initialize_at(db_path)?;
-        Self::from_database(database, certs_dir)
+        Self::from_database(database)
     }
 
-    fn from_database(database: Database, certs_dir: PathBuf) -> AppResult<Self> {
+    fn from_database(database: Database) -> AppResult<Self> {
         let loaded_settings = settings::load_or_initialize(&database)?;
 
         let info = AppInfo {
             name: "MintDeck",
             version: env!("CARGO_PKG_VERSION"),
-            phase: "Phase 3 – Embedded HTTPS/WSS Server, Local CA TLS, and Network Foundation",
+            phase: "Phase 3 – Embedded HTTP/WS LAN Server and Network Foundation",
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
             desktop_environment: std::env::var("XDG_CURRENT_DESKTOP")
@@ -106,7 +99,6 @@ impl AppState {
         };
 
         let server = Arc::new(ServerManager::new(
-            certs_dir,
             loaded_settings.server_port,
             loaded_settings.network_interface.clone(),
         ));
@@ -191,14 +183,9 @@ impl AppState {
         }
     }
 
-    /// Returns the real-time embedded HTTPS/WSS server status snapshot.
+    /// Returns the real-time embedded HTTP/WS server status snapshot.
     pub fn server_status(&self) -> ServerStatusSnapshot {
         self.server.status_snapshot()
-    }
-
-    /// Returns public metadata (SHA-256 fingerprint, validity dates) for the Local Root CA.
-    pub fn ca_certificate_info(&self) -> AppResult<CaCertificateInfo> {
-        self.server.ca_info()
     }
 
     /// Atomically marks the frontend as ready and returns `(should_emit, payload)`.
@@ -220,7 +207,7 @@ impl AppState {
 /// Guarantees:
 /// - Never blocks the Tauri UI/event thread.
 /// - Repeated or concurrent Quit / `SIGTERM` / `SIGINT` triggers execute once.
-/// - Stops the embedded HTTPS/WSS server and releases its TCP socket **before**
+/// - Stops the embedded HTTP/WS server and releases its TCP socket **before**
 ///   running `PRAGMA wal_checkpoint(TRUNCATE)` on a blocking worker thread.
 /// - Calls `app_handle.exit(0)` only after `LifecycleCoordinator` reaches
 ///   `Terminated`.
@@ -242,7 +229,7 @@ pub fn request_async_shutdown(app_handle: AppHandle, reason: &'static str) {
     let database = state.database_arc();
 
     tauri::async_runtime::spawn(async move {
-        // 1. Stop embedded HTTPS/WSS server, close WebSockets, and release port.
+        // 1. Stop embedded HTTP/WS server, close WebSockets, and release port.
         server.stop().await;
 
         // 2. Run remaining synchronous shutdown hooks + SQLite WAL checkpoint
