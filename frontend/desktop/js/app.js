@@ -1,6 +1,8 @@
 (function () {
   "use strict";
 
+  var currentDashboardUrl = null;
+
   function setText(id, value) {
     var el = document.getElementById(id);
     if (el) {
@@ -58,14 +60,25 @@
     return String(err);
   }
 
+  function formatTime(ms) {
+    if (!ms) {
+      return "—";
+    }
+    try {
+      return new Date(ms).toLocaleString();
+    } catch (e) {
+      return String(ms);
+    }
+  }
+
   function navigateToSection(section) {
     var sectionMap = {
-      "dashboard": "section-dashboard",
+      "dashboard": "section-connect",
       "server-status": "section-server-status",
       "settings": "section-settings"
     };
 
-    var targetId = sectionMap[section] || "section-dashboard";
+    var targetId = sectionMap[section] || "section-connect";
     var cards = document.querySelectorAll(".card");
     for (var i = 0; i < cards.length; i++) {
       cards[i].classList.remove("card-active");
@@ -75,6 +88,35 @@
     if (target) {
       target.classList.add("card-active");
       target.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
+  function renderConnectionQr(qrInfo) {
+    var qrBox = document.getElementById("qr-container");
+    var copyBtn = document.getElementById("btn-copy-url");
+    if (!qrBox) {
+      return;
+    }
+
+    if (qrInfo && qrInfo.available && qrInfo.qr_svg && qrInfo.dashboard_url) {
+      currentDashboardUrl = qrInfo.dashboard_url;
+      qrBox.innerHTML = qrInfo.qr_svg;
+      setText("connect-url", qrInfo.dashboard_url);
+      setText("qr-status-msg", "Server active. QR code and URL are synchronized.");
+      if (copyBtn) {
+        copyBtn.disabled = false;
+      }
+    } else {
+      currentDashboardUrl = null;
+      qrBox.innerHTML = "<span class=\"hint-text\">QR unavailable</span>";
+      setText("connect-url", "Unavailable");
+      setText(
+        "qr-status-msg",
+        (qrInfo && qrInfo.message) || "Start the server on a valid IPv4 interface to generate QR."
+      );
+      if (copyBtn) {
+        copyBtn.disabled = true;
+      }
     }
   }
 
@@ -118,6 +160,170 @@
     }
   }
 
+  function renderPendingPairings(list, invoke) {
+    var container = document.getElementById("pending-pairings-list");
+    if (!container) {
+      return;
+    }
+    container.innerHTML = "";
+
+    if (!list || list.length === 0) {
+      var empty = document.createElement("p");
+      empty.className = "hint-text";
+      empty.textContent = "No pending pairing requests.";
+      container.appendChild(empty);
+      return;
+    }
+
+    for (var i = 0; i < list.length; i++) {
+      (function (item) {
+        var row = document.createElement("div");
+        row.className = "list-item";
+
+        var meta = document.createElement("div");
+        meta.className = "list-item-meta";
+        meta.innerHTML =
+          "<strong>" + escapeHtml(item.device_name) + "</strong>" +
+          "<span>Device ID: <code>" + escapeHtml(item.device_id) + "</code></span>" +
+          "<span>Requested: " + escapeHtml(formatTime(item.created_at)) + "</span>" +
+          "<span>Client: " + escapeHtml(item.remote_hint) + "</span>";
+
+        var actions = document.createElement("div");
+        actions.className = "list-item-actions";
+
+        var roleSelect = document.createElement("select");
+        roleSelect.className = "select-input";
+        roleSelect.style.minWidth = "150px";
+        roleSelect.innerHTML =
+          "<option value=\"\">Select role...</option>" +
+          "<option value=\"viewer\">Viewer (read-only)</option>" +
+          "<option value=\"controller\">Controller</option>";
+
+        var approveBtn = document.createElement("button");
+        approveBtn.type = "button";
+        approveBtn.className = "btn btn-primary";
+        approveBtn.textContent = "Approve";
+        approveBtn.disabled = true;
+
+        roleSelect.addEventListener("change", function () {
+          approveBtn.disabled = !roleSelect.value;
+        });
+
+        approveBtn.addEventListener("click", async function () {
+          if (!roleSelect.value) {
+            return;
+          }
+          approveBtn.disabled = true;
+          clearError();
+          try {
+            await invoke("approve_pairing", {
+              requestId: item.request_id,
+              role: roleSelect.value
+            });
+            showInfo("Approved '" + item.device_name + "' as " + roleSelect.value + ".");
+            await refreshPairingAndDevices(invoke);
+          } catch (err) {
+            showError("Approval failed (" + formatError(err) + ").");
+            approveBtn.disabled = false;
+          }
+        });
+
+        var rejectBtn = document.createElement("button");
+        rejectBtn.type = "button";
+        rejectBtn.className = "btn btn-danger";
+        rejectBtn.textContent = "Reject";
+        rejectBtn.addEventListener("click", async function () {
+          rejectBtn.disabled = true;
+          clearError();
+          try {
+            await invoke("reject_pairing", { requestId: item.request_id });
+            showInfo("Rejected pairing request from '" + item.device_name + "'.");
+            await refreshPairingAndDevices(invoke);
+          } catch (err) {
+            showError("Rejection failed (" + formatError(err) + ").");
+            rejectBtn.disabled = false;
+          }
+        });
+
+        actions.appendChild(roleSelect);
+        actions.appendChild(approveBtn);
+        actions.appendChild(rejectBtn);
+
+        row.appendChild(meta);
+        row.appendChild(actions);
+        container.appendChild(row);
+      })(list[i]);
+    }
+  }
+
+  function renderPairedDevices(list, invoke) {
+    var container = document.getElementById("paired-devices-list");
+    if (!container) {
+      return;
+    }
+    container.innerHTML = "";
+
+    if (!list || list.length === 0) {
+      var empty = document.createElement("p");
+      empty.className = "hint-text";
+      empty.textContent = "No paired devices yet.";
+      container.appendChild(empty);
+      return;
+    }
+
+    for (var i = 0; i < list.length; i++) {
+      (function (dev) {
+        var row = document.createElement("div");
+        row.className = "list-item";
+
+        var connText = dev.connected ? "Connected (WS)" : "Offline";
+        var meta = document.createElement("div");
+        meta.className = "list-item-meta";
+        meta.innerHTML =
+          "<strong>" + escapeHtml(dev.device_name) + "</strong>" +
+          "<span>ID: <code>" + escapeHtml(dev.id) + "</code> | Role: <code>" +
+          escapeHtml(dev.permission_role) + "</code> | Status: <code>" +
+          escapeHtml(dev.status) + "</code> | " + escapeHtml(connText) + "</span>" +
+          "<span>Last seen: " + escapeHtml(formatTime(dev.last_seen_at)) + "</span>";
+
+        var actions = document.createElement("div");
+        actions.className = "list-item-actions";
+
+        if (dev.status === "active") {
+          var revokeBtn = document.createElement("button");
+          revokeBtn.type = "button";
+          revokeBtn.className = "btn btn-danger";
+          revokeBtn.textContent = "Revoke";
+          revokeBtn.addEventListener("click", async function () {
+            revokeBtn.disabled = true;
+            clearError();
+            try {
+              await invoke("revoke_device", { deviceId: dev.id });
+              showInfo("Revoked device '" + dev.device_name + "'.");
+              await refreshPairingAndDevices(invoke);
+            } catch (err) {
+              showError("Revoke failed (" + formatError(err) + ").");
+              revokeBtn.disabled = false;
+            }
+          });
+          actions.appendChild(revokeBtn);
+        }
+
+        row.appendChild(meta);
+        row.appendChild(actions);
+        container.appendChild(row);
+      })(list[i]);
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
   function populateInterfaces(interfaces, selectedValue) {
     var select = document.getElementById("iface-select");
     if (!select) {
@@ -153,6 +359,20 @@
     select.value = selectedValue || "auto";
   }
 
+  async function refreshQr(invoke) {
+    var qrInfo = await invoke("get_connection_qr");
+    renderConnectionQr(qrInfo);
+  }
+
+  async function refreshPairingAndDevices(invoke) {
+    var res = await Promise.all([
+      invoke("list_pending_pairings"),
+      invoke("list_paired_devices")
+    ]);
+    renderPendingPairings(res[0], invoke);
+    renderPairedDevices(res[1], invoke);
+  }
+
   async function refreshInterfaces(invoke, configuredInterface) {
     var interfaces = await invoke("list_network_interfaces");
     populateInterfaces(interfaces || [], configuredInterface);
@@ -164,7 +384,10 @@
       invoke("get_foundation_health"),
       invoke("get_settings"),
       invoke("get_server_status"),
-      invoke("list_network_interfaces")
+      invoke("list_network_interfaces"),
+      invoke("get_connection_qr"),
+      invoke("list_pending_pairings"),
+      invoke("list_paired_devices")
     ]);
 
     var info = results[0];
@@ -172,6 +395,9 @@
     var settings = results[2];
     var serverStatus = results[3];
     var interfaces = results[4];
+    var qrInfo = results[5];
+    var pending = results[6];
+    var paired = results[7];
 
     setText("app-title", info.name);
     setText("app-phase", info.phase);
@@ -182,7 +408,10 @@
     setText("info-session", info.session_type);
 
     renderServerStatus(serverStatus);
+    renderConnectionQr(qrInfo);
     populateInterfaces(interfaces || [], settings.network_interface);
+    renderPendingPairings(pending, invoke);
+    renderPairedDevices(paired, invoke);
 
     setText("db-ready", health.database_ready ? "Yes" : "No");
     setText("db-journal", health.database_journal_mode.toUpperCase());
@@ -204,7 +433,38 @@
   function wireControls(invoke) {
     var applyBtn = document.getElementById("btn-apply-iface");
     var refreshBtn = document.getElementById("btn-refresh-iface");
+    var refreshPairingBtn = document.getElementById("btn-refresh-pairing");
+    var copyBtn = document.getElementById("btn-copy-url");
     var selectEl = document.getElementById("iface-select");
+
+    if (copyBtn) {
+      copyBtn.addEventListener("click", async function () {
+        if (!currentDashboardUrl) {
+          return;
+        }
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(currentDashboardUrl);
+            showInfo("Dashboard URL copied to clipboard.");
+          } else {
+            showInfo("Copy URL manually: " + currentDashboardUrl);
+          }
+        } catch (err) {
+          showInfo("Copy URL manually: " + currentDashboardUrl);
+        }
+      });
+    }
+
+    if (refreshPairingBtn) {
+      refreshPairingBtn.addEventListener("click", async function () {
+        clearError();
+        try {
+          await refreshPairingAndDevices(invoke);
+        } catch (err) {
+          showError("Failed to refresh pairing list (" + formatError(err) + ").");
+        }
+      });
+    }
 
     if (applyBtn && selectEl) {
       applyBtn.addEventListener("click", async function () {
@@ -216,6 +476,7 @@
             interfaceName: chosen
           });
           renderServerStatus(updated);
+          await refreshQr(invoke);
           showInfo("Network interface updated to '" + chosen + "'.");
         } catch (err) {
           showError("Failed to apply network interface (" + formatError(err) + ").");
@@ -259,9 +520,22 @@
         }
       });
 
-      await eventApi.listen("server://status-changed", function (event) {
+      await eventApi.listen("server://status-changed", async function (event) {
         if (event && event.payload) {
           renderServerStatus(event.payload);
+          try {
+            await refreshQr(invoke);
+          } catch (e) {
+            // ignore transient QR refresh errors
+          }
+        }
+      });
+
+      await eventApi.listen("pairing://updated", async function () {
+        try {
+          await refreshPairingAndDevices(invoke);
+        } catch (e) {
+          // ignore transient pairing refresh errors
         }
       });
 

@@ -31,6 +31,14 @@ tower = { version = "0.5.2", features = ["util"] }
 tower-http = { version = "0.6.2", features = ["limit"] }
 if-addrs = "0.13.3"
 
+# Phase 4 – Local QR generation, CSPRNG, HMAC-SHA256 credential verification
+qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
+hmac = "0.12.1"
+sha2 = "0.10.9"
+subtle = "2.6.1"
+getrandom = "0.2.17"
+zeroize = "1.9.2"
+
 [dev-dependencies]
 tokio-tungstenite = { version = "0.26.2", default-features = false, features = ["connect", "handshake"] }
 futures-util = { version = "0.3.31", default-features = false, features = ["sink", "std"] }

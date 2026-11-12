@@ -14,8 +14,11 @@ use tracing::{error, info};
 
 use crate::app::lifecycle::{LifecycleCoordinator, ShutdownReport, WindowCloseDecision};
 use crate::database::Database;
+use crate::devices::DevicePairingService;
 use crate::error::{AppError, AppResult};
-use crate::server::{ServerManager, ServerStatusSnapshot};
+use crate::security::auth::{pepper_path_for_db, HostPepper};
+use crate::security::qr;
+use crate::server::{ServerLimits, ServerManager, ServerStatus, ServerStatusSnapshot};
 use crate::settings::{self, AppSettings};
 
 /// Static and runtime environment metadata exposed to the local desktop frontend.
@@ -42,6 +45,19 @@ pub struct FoundationHealth {
     pub settings_loaded: bool,
 }
 
+/// Local QR code + dashboard URL payload for the desktop connection screen.
+///
+/// `qr_svg` and `dashboard_url` are `Some(...)` **only** when the server is
+/// actively `Running`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ConnectionQrInfo {
+    pub available: bool,
+    pub status_code: &'static str,
+    pub dashboard_url: Option<String>,
+    pub qr_svg: Option<String>,
+    pub message: Option<String>,
+}
+
 /// Event payload emitted on `app://ready` after the frontend registers its listeners.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct AppReadyEvent {
@@ -65,31 +81,37 @@ pub struct AppState {
     settings: RwLock<AppSettings>,
     frontend_ready_emitted: AtomicBool,
     lifecycle: Arc<LifecycleCoordinator>,
+    pairing: Arc<DevicePairingService>,
     server: Arc<ServerManager>,
     background_shutdown: CancellationToken,
 }
 
 impl AppState {
     /// Initializes SQLite at the XDG Base Directory path, loads validated
-    /// settings, and prepares the embedded HTTP/WS server manager.
+    /// settings, host pepper, pairing service, and embedded HTTP/WS server.
     pub fn initialize() -> AppResult<Self> {
         let database = Database::initialize_default()?;
-        Self::from_database(database)
+        let pepper = HostPepper::load_or_create_default()?;
+        Self::from_database(database, pepper)
     }
 
-    /// Initializes SQLite at an explicit path (used by automated tests).
+    /// Initializes SQLite at an explicit path with a sibling pepper file (for tests).
     pub fn initialize_at(db_path: PathBuf) -> AppResult<Self> {
+        let pepper_path = pepper_path_for_db(&db_path);
         let database = Database::initialize_at(db_path)?;
-        Self::from_database(database)
+        let pepper = HostPepper::load_or_create_at(&pepper_path)?;
+        Self::from_database(database, pepper)
     }
 
-    fn from_database(database: Database) -> AppResult<Self> {
+    fn from_database(database: Database, pepper: HostPepper) -> AppResult<Self> {
         let loaded_settings = settings::load_or_initialize(&database)?;
+        let database = Arc::new(database);
+        let pairing = Arc::new(DevicePairingService::new(Arc::clone(&database), pepper)?);
 
         let info = AppInfo {
             name: "MintDeck",
             version: env!("CARGO_PKG_VERSION"),
-            phase: "Phase 3 – Embedded HTTP/WS LAN Server and Network Foundation",
+            phase: "Phase 4 – QR Device Connection and Device Pairing",
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
             desktop_environment: std::env::var("XDG_CURRENT_DESKTOP")
@@ -98,17 +120,20 @@ impl AppState {
                 .unwrap_or_else(|_| "unknown".to_string()),
         };
 
-        let server = Arc::new(ServerManager::new(
+        let server = Arc::new(ServerManager::with_limits_and_pairing(
             loaded_settings.server_port,
             loaded_settings.network_interface.clone(),
+            ServerLimits::default(),
+            Some(Arc::clone(&pairing)),
         ));
 
         Ok(Self {
             info,
-            database: Arc::new(database),
+            database,
             settings: RwLock::new(loaded_settings),
             frontend_ready_emitted: AtomicBool::new(false),
             lifecycle: Arc::new(LifecycleCoordinator::new()),
+            pairing,
             server,
             background_shutdown: CancellationToken::new(),
         })
@@ -124,6 +149,10 @@ impl AppState {
 
     pub fn database_arc(&self) -> Arc<Database> {
         Arc::clone(&self.database)
+    }
+
+    pub fn pairing(&self) -> Arc<DevicePairingService> {
+        Arc::clone(&self.pairing)
     }
 
     pub fn server(&self) -> Arc<ServerManager> {
@@ -142,6 +171,7 @@ impl AppState {
     /// if the non-blocking async shutdown did not already finish).
     pub fn shutdown(&self) -> ShutdownReport {
         self.background_shutdown.cancel();
+        let _ = self.pairing.invalidate_pending_on_shutdown();
         self.lifecycle
             .execute_shutdown(|| self.database.checkpoint_wal().map(|_| ()))
     }
@@ -188,10 +218,43 @@ impl AppState {
         self.server.status_snapshot()
     }
 
+    /// Generates a local SVG QR code for the active dashboard URL **only** when
+    /// the embedded server is actively `Running`.
+    pub fn connection_qr(&self) -> AppResult<ConnectionQrInfo> {
+        let snap = self.server.status_snapshot();
+        if snap.status != ServerStatus::Running {
+            return Ok(ConnectionQrInfo {
+                available: false,
+                status_code: snap.status_code,
+                dashboard_url: None,
+                qr_svg: None,
+                message: snap
+                    .last_error
+                    .or_else(|| Some("Server is not running; QR code unavailable.".to_string())),
+            });
+        }
+
+        let Some(url) = snap.dashboard_url else {
+            return Ok(ConnectionQrInfo {
+                available: false,
+                status_code: snap.status_code,
+                dashboard_url: None,
+                qr_svg: None,
+                message: Some("Dashboard URL is not available.".to_string()),
+            });
+        };
+
+        let svg = qr::generate_dashboard_qr_svg(&url)?;
+        Ok(ConnectionQrInfo {
+            available: true,
+            status_code: snap.status_code,
+            dashboard_url: Some(url),
+            qr_svg: Some(svg),
+            message: None,
+        })
+    }
+
     /// Atomically marks the frontend as ready and returns `(should_emit, payload)`.
-    ///
-    /// Guarantees idempotent behavior: only the first notification triggers an
-    /// `app://ready` emission; subsequent notifications return `should_emit = false`.
     pub fn mark_frontend_ready(&self) -> (bool, AppReadyEvent) {
         let was_already_ready = self.frontend_ready_emitted.swap(true, Ordering::AcqRel);
         let payload = AppReadyEvent {
@@ -203,14 +266,6 @@ impl AppState {
 }
 
 /// Initiates the non-blocking, idempotent asynchronous shutdown sequence.
-///
-/// Guarantees:
-/// - Never blocks the Tauri UI/event thread.
-/// - Repeated or concurrent Quit / `SIGTERM` / `SIGINT` triggers execute once.
-/// - Stops the embedded HTTP/WS server and releases its TCP socket **before**
-///   running `PRAGMA wal_checkpoint(TRUNCATE)` on a blocking worker thread.
-/// - Calls `app_handle.exit(0)` only after `LifecycleCoordinator` reaches
-///   `Terminated`.
 pub fn request_async_shutdown(app_handle: AppHandle, reason: &'static str) {
     let state = app_handle.state::<AppState>();
     if !state.lifecycle().try_begin_shutdown() {
@@ -225,6 +280,7 @@ pub fn request_async_shutdown(app_handle: AppHandle, reason: &'static str) {
     state.background_shutdown().cancel();
 
     let server = state.server();
+    let pairing = state.pairing();
     let lifecycle = state.lifecycle_arc();
     let database = state.database_arc();
 
@@ -232,9 +288,10 @@ pub fn request_async_shutdown(app_handle: AppHandle, reason: &'static str) {
         // 1. Stop embedded HTTP/WS server, close WebSockets, and release port.
         server.stop().await;
 
-        // 2. Run remaining synchronous shutdown hooks + SQLite WAL checkpoint
-        //    off the async runtime.
+        // 2. Invalidate any in-memory pending pairing requests and run SQLite WAL
+        //    checkpoint off the async runtime.
         let ckpt_res = tokio::task::spawn_blocking(move || {
+            let _ = pairing.invalidate_pending_on_shutdown();
             lifecycle.complete_shutdown(|| database.checkpoint_wal().map(|_| ()))
         })
         .await;
@@ -252,8 +309,8 @@ pub fn request_async_shutdown(app_handle: AppHandle, reason: &'static str) {
 mod tests {
     use super::*;
     use crate::database::connection::{open_connection, DATABASE_FILE_NAME};
+    use crate::database::migrations::CURRENT_SCHEMA_VERSION;
     use crate::error::IpcError;
-    use crate::server::ServerStatus;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -269,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn app_state_exposes_valid_info_health_and_settings() {
+    fn app_state_exposes_valid_info_health_settings_and_unavailable_qr_when_stopped() {
         let dir = unique_temp_dir("state");
         let state = AppState::initialize_at(dir.join(DATABASE_FILE_NAME)).expect("init state");
 
@@ -284,7 +341,7 @@ mod tests {
         assert!(health.database_foreign_keys);
         assert_eq!(health.database_synchronous, 2);
         assert_eq!(health.database_busy_timeout_ms, 5000);
-        assert_eq!(health.database_schema_version, 1);
+        assert_eq!(health.database_schema_version, CURRENT_SCHEMA_VERSION);
         assert!(health.settings_loaded);
 
         let cfg = state.settings().expect("settings");
@@ -293,6 +350,11 @@ mod tests {
         let srv = state.server_status();
         assert_eq!(srv.status, ServerStatus::Stopped);
         assert_eq!(srv.configured_port, 8765);
+
+        let qr = state.connection_qr().expect("qr info");
+        assert!(!qr.available);
+        assert!(qr.qr_svg.is_none());
+        assert!(qr.dashboard_url.is_none());
 
         drop(state);
         let _ = fs::remove_dir_all(&dir);
@@ -306,7 +368,7 @@ mod tests {
         let (first_emit, payload1) = state.mark_frontend_ready();
         assert!(first_emit);
         assert_eq!(payload1.version, env!("CARGO_PKG_VERSION"));
-        assert_eq!(payload1.schema_version, 1);
+        assert_eq!(payload1.schema_version, CURRENT_SCHEMA_VERSION);
 
         let (second_emit, payload2) = state.mark_frontend_ready();
         assert!(!second_emit);

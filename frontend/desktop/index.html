@@ -19,6 +19,43 @@
     <section id="error-banner" class="error-banner hidden" role="alert"></section>
     <section id="info-banner" class="info-banner hidden" role="status"></section>
 
+    <section id="section-connect" class="card" aria-labelledby="connect-heading">
+      <h2 id="connect-heading">Connect a Device (QR Code &amp; Manual URL)</h2>
+      <div class="connect-layout">
+        <div id="qr-container" class="qr-box">
+          <span class="hint-text">Waiting for server...</span>
+        </div>
+        <div class="connect-details">
+          <p class="hint-text">
+            Scan this QR code with your phone or tablet, or enter the address below manually in your browser.
+            QR code contains only the dashboard URL (never tokens or secrets).
+          </p>
+          <div class="url-row">
+            <code id="connect-url" class="url-box selectable">Unavailable</code>
+            <button type="button" id="btn-copy-url" class="btn btn-primary" disabled>Copy URL</button>
+          </div>
+          <p id="qr-status-msg" class="hint-text"></p>
+        </div>
+      </div>
+    </section>
+
+    <section id="section-pairing" class="card" aria-labelledby="pairing-heading">
+      <div class="card-header-row">
+        <h2 id="pairing-heading">Pending Pairing Requests</h2>
+        <button type="button" id="btn-refresh-pairing" class="btn btn-secondary">Refresh</button>
+      </div>
+      <div id="pending-pairings-list" class="list-container">
+        <p class="hint-text">No pending pairing requests.</p>
+      </div>
+    </section>
+
+    <section id="section-devices" class="card" aria-labelledby="devices-heading">
+      <h2 id="devices-heading">Paired Devices</h2>
+      <div id="paired-devices-list" class="list-container">
+        <p class="hint-text">No paired devices yet.</p>
+      </div>
+    </section>
+
     <section id="section-server-status" class="card" aria-labelledby="server-heading">
       <h2 id="server-heading">Embedded LAN Server (HTTP / WS)</h2>
       <dl class="kv-grid">

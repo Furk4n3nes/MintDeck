@@ -28,8 +28,9 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
+use crate::devices::DevicePairingService;
 use crate::error::{AppError, AppResult};
-use crate::server::http::{build_router, HttpServerState};
+use crate::server::http::{build_router, HttpServerState, PairingChangeCallback};
 use crate::server::network::{InterfaceSelection, NetworkInterfaceInfo};
 
 /// Maximum concurrent TCP/HTTP/WS connections accepted by the embedded server.
@@ -120,6 +121,8 @@ pub struct ServerManager {
     limits: ServerLimits,
     status: RwLock<ServerStatusSnapshot>,
     running: AsyncMutex<Option<RunningServerHandle>>,
+    pairing: Option<Arc<DevicePairingService>>,
+    on_pairing_changed: RwLock<Option<PairingChangeCallback>>,
 }
 
 impl ServerManager {
@@ -138,6 +141,16 @@ impl ServerManager {
         configured_interface: String,
         limits: ServerLimits,
     ) -> Self {
+        Self::with_limits_and_pairing(configured_port, configured_interface, limits, None)
+    }
+
+    /// Creates a new [`ServerManager`] wired with [`DevicePairingService`].
+    pub fn with_limits_and_pairing(
+        configured_port: u16,
+        configured_interface: String,
+        limits: ServerLimits,
+        pairing: Option<Arc<DevicePairingService>>,
+    ) -> Self {
         let initial = ServerStatusSnapshot {
             status: ServerStatus::Stopped,
             status_code: ServerStatus::Stopped.as_str(),
@@ -154,6 +167,16 @@ impl ServerManager {
             limits,
             status: RwLock::new(initial),
             running: AsyncMutex::new(None),
+            pairing,
+            on_pairing_changed: RwLock::new(None),
+        }
+    }
+
+    /// Registers an optional callback invoked whenever remote pairing or WS
+    /// session state changes (used by Tauri to emit `pairing://updated`).
+    pub fn set_pairing_change_callback(&self, cb: PairingChangeCallback) {
+        if let Ok(mut guard) = self.on_pairing_changed.write() {
+            *guard = Some(cb);
         }
     }
 
@@ -365,11 +388,14 @@ impl ServerManager {
 
         let actual_port = actual_addr.port();
         let shutdown_token = CancellationToken::new();
+        let pairing_cb = self.on_pairing_changed.read().ok().and_then(|g| g.clone());
         let http_state = Arc::new(HttpServerState::new(
             bind_ip,
             actual_port,
             shutdown_token.clone(),
             self.limits.ws_idle_timeout,
+            self.pairing.clone(),
+            pairing_cb,
         ));
         let router = build_router(http_state);
 

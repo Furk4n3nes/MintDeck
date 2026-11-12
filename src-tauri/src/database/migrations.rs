@@ -3,11 +3,10 @@ use tracing::info;
 
 use crate::error::{AppError, AppResult};
 
-/// Current SQLite schema version (`PRAGMA user_version`) for Phase 1.
+/// Current SQLite schema version (`PRAGMA user_version`) for Phase 4.
 ///
-/// Later phases (notably Phase 4) append incremental migrations without
-/// altering already-applied version numbers.
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+/// Incremental migrations are appended without altering already-applied versions.
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 struct Migration {
     version: u32,
@@ -15,18 +14,76 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    description: "create app_settings table",
-    sql: "
-        CREATE TABLE IF NOT EXISTS app_settings (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL,
-            value_type TEXT NOT NULL,
-            updated_at INTEGER NOT NULL
-        );
-    ",
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        description: "create app_settings table",
+        sql: "
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                value_type TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+        ",
+    },
+    Migration {
+        version: 2,
+        description: "create devices, device_credentials, pairing_requests, and audit_logs tables",
+        sql: "
+            CREATE TABLE IF NOT EXISTS devices (
+                id TEXT PRIMARY KEY,
+                device_name TEXT NOT NULL,
+                permission_role TEXT NOT NULL CHECK (permission_role IN ('viewer', 'controller')),
+                status TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
+                first_seen_at INTEGER NOT NULL,
+                last_seen_at INTEGER NOT NULL,
+                paired_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS device_credentials (
+                credential_id TEXT PRIMARY KEY,
+                device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+                secret_hmac TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                revoked_at INTEGER
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_device_credentials_device_id
+                ON device_credentials(device_id);
+
+            CREATE TABLE IF NOT EXISTS pairing_requests (
+                request_id TEXT PRIMARY KEY,
+                device_id TEXT NOT NULL,
+                device_name TEXT NOT NULL,
+                claim_secret_hash TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN (
+                    'pending', 'approved', 'rejected', 'expired', 'claimed', 'cancelled_shutdown'
+                )),
+                assigned_role TEXT CHECK (assigned_role IS NULL OR assigned_role IN ('viewer', 'controller')),
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                resolved_at INTEGER,
+                claimed_at INTEGER
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_pairing_requests_device_id
+                ON pairing_requests(device_id);
+
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_type TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                device_id TEXT,
+                detail TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at
+                ON audit_logs(created_at);
+        ",
+    },
+];
 
 /// Reads the current SQLite `PRAGMA user_version`.
 pub fn get_schema_version(conn: &Connection) -> AppResult<u32> {
@@ -119,20 +176,34 @@ mod tests {
     }
 
     #[test]
-    fn runs_v1_migration_and_is_idempotent() {
+    fn runs_v1_and_v2_migrations_and_is_idempotent() {
         let dir = unique_temp_dir("idempotent");
         let db_path = dir.join(DATABASE_FILE_NAME);
         let (mut conn, _) = open_connection(&db_path).expect("open db");
 
         assert_eq!(get_schema_version(&conn).expect("version 0"), 0);
 
-        let v1 = run_migrations(&mut conn).expect("migrate v1");
-        assert_eq!(v1, CURRENT_SCHEMA_VERSION);
-        assert_eq!(get_schema_version(&conn).expect("version 1"), 1);
+        let v = run_migrations(&mut conn).expect("migrate");
+        assert_eq!(v, CURRENT_SCHEMA_VERSION);
+        assert_eq!(
+            get_schema_version(&conn).expect("current version"),
+            CURRENT_SCHEMA_VERSION
+        );
 
         // Re-running migrations must be a safe no-op.
-        let v1_again = run_migrations(&mut conn).expect("idempotent migrate");
-        assert_eq!(v1_again, CURRENT_SCHEMA_VERSION);
+        let v_again = run_migrations(&mut conn).expect("idempotent migrate");
+        assert_eq!(v_again, CURRENT_SCHEMA_VERSION);
+
+        // Enforce CHECK constraint: remote 'admin' role must be rejected by SQLite.
+        let admin_insert = conn.execute(
+            "INSERT INTO devices (id, device_name, permission_role, status, first_seen_at, last_seen_at, paired_at)
+             VALUES ('dev-1', 'Bad', 'admin', 'active', 1, 1, 1)",
+            [],
+        );
+        assert!(
+            admin_insert.is_err(),
+            "SQLite CHECK constraint must reject 'admin' role for remote devices"
+        );
 
         drop(conn);
         let _ = fs::remove_dir_all(&dir);

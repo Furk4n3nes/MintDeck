@@ -51,6 +51,15 @@ pub fn run() -> AppResult<()> {
             })?;
 
             let handle = app.handle().clone();
+            let state = app.state::<AppState>();
+
+            // Notify desktop UI whenever remote pairing or WS session state changes.
+            let emit_handle = handle.clone();
+            state
+                .server()
+                .set_pairing_change_callback(std::sync::Arc::new(move || {
+                    let _ = emit_handle.emit("pairing://updated", ());
+                }));
 
             spawn_server_startup(handle.clone());
             spawn_unix_signal_watcher(handle.clone());
@@ -85,8 +94,14 @@ pub fn run() -> AppResult<()> {
             app::commands::get_settings,
             app::commands::get_foundation_health,
             app::commands::get_server_status,
+            app::commands::get_connection_qr,
             app::commands::list_network_interfaces,
             app::commands::select_network_interface,
+            app::commands::list_pending_pairings,
+            app::commands::approve_pairing,
+            app::commands::reject_pairing,
+            app::commands::list_paired_devices,
+            app::commands::revoke_device,
         ])
         .build(tauri::generate_context!())
         .map_err(|err| AppError::Runtime(format!("failed to build Tauri application: {err}")))?;

@@ -108,8 +108,8 @@
 <body>
   <div class="wrap">
     <div class="header">
-      <h1>MintDeck LAN Connection Test</h1>
-      <p class="subtitle">Phase 3 HTTP + WebSocket Transport Verification (ES5 compatible)</p>
+      <h1>MintDeck Remote Dashboard</h1>
+      <p class="subtitle">Phase 4 QR Connection &amp; Device Pairing (ES5 / iOS 9 Safari compatible)</p>
     </div>
 
     <div class="notice">
@@ -117,20 +117,25 @@
     </div>
 
     <div class="card">
-      <h2>HTTP Health Check (/api/v1/health)</h2>
+      <h2>Device Pairing &amp; Identity</h2>
       <div class="row">
-        <span class="label">Status:</span>
-        <span id="health-status" class="status-warn">Pending...</span>
+        <span class="label">Device ID:</span>
+        <span id="dev-id">—</span>
       </div>
       <div class="row">
-        <span class="label">Response:</span>
-        <span id="health-detail">—</span>
+        <span class="label">Pairing Status:</span>
+        <span id="pair-status" class="status-warn">Initializing...</span>
       </div>
-      <button type="button" id="btn-health" class="btn">Check Health</button>
+      <div class="row">
+        <span class="label">Assigned Role:</span>
+        <span id="pair-role">—</span>
+      </div>
+      <button type="button" id="btn-pair-retry" class="btn">Request Pairing</button>
+      <button type="button" id="btn-pair-reset" class="btn btn-secondary">Forget Local Token</button>
     </div>
 
     <div class="card">
-      <h2>WebSocket Heartbeat (/api/v1/ws)</h2>
+      <h2>WebSocket Connection (/api/v1/ws)</h2>
       <div class="row">
         <span class="label">Socket State:</span>
         <span id="ws-status" class="status-warn">Disconnected</span>
@@ -154,11 +159,21 @@
     (function () {
       "use strict";
 
+      var STORAGE_DEVICE_ID = "mintdeck_device_id";
+      var STORAGE_TOKEN = "mintdeck_device_token";
+      var STORAGE_ROLE = "mintdeck_device_role";
+
       var ws = null;
       var pingIntervalId = null;
       var pongTimeoutId = null;
+      var pollIntervalId = null;
       var PONG_TIMEOUT_MS = 10000;
       var PING_INTERVAL_MS = 20000;
+
+      var deviceId = null;
+      var deviceToken = null;
+      var pendingRequestId = null;
+      var pendingClaimSecret = null;
 
       function byId(id) {
         return document.getElementById(id);
@@ -194,34 +209,163 @@
         box.scrollTop = box.scrollHeight;
       }
 
-      function checkHealth() {
-        setText("health-status", "Checking...", "status-warn");
+      function safeGetStorage(key) {
+        try {
+          return window.localStorage.getItem(key);
+        } catch (e) {
+          return null;
+        }
+      }
+
+      function safeSetStorage(key, val) {
+        try {
+          window.localStorage.setItem(key, val);
+        } catch (e) {
+          // ignore private-mode storage errors
+        }
+      }
+
+      function safeRemoveStorage(key) {
+        try {
+          window.localStorage.removeItem(key);
+        } catch (e) {
+          // ignore
+        }
+      }
+
+      function generateRandomHex(numBytes) {
+        var out = "";
+        if (window.crypto && window.crypto.getRandomValues) {
+          var arr = new Uint8Array(numBytes);
+          window.crypto.getRandomValues(arr);
+          for (var i = 0; i < arr.length; i++) {
+            out += ("0" + arr[i].toString(16)).slice(-2);
+          }
+          return out;
+        }
+        for (var j = 0; j < numBytes; j++) {
+          out += ("0" + Math.floor(Math.random() * 256).toString(16)).slice(-2);
+        }
+        return out;
+      }
+
+      function detectDeviceName() {
+        var ua = navigator.userAgent || "Browser";
+        if (ua.indexOf("iPhone") !== -1) { return "iPhone Safari"; }
+        if (ua.indexOf("iPad") !== -1) { return "iPad Safari"; }
+        if (ua.indexOf("Android") !== -1) { return "Android Browser"; }
+        if (ua.indexOf("Linux") !== -1) { return "Linux Browser"; }
+        if (ua.indexOf("Windows") !== -1) { return "Windows Browser"; }
+        return "Remote Browser";
+      }
+
+      function postJson(path, bodyObj, callback) {
         var xhr = new XMLHttpRequest();
-        xhr.open("GET", "/api/v1/health", true);
+        xhr.open("POST", path, true);
+        xhr.setRequestHeader("Content-Type", "application/json");
         xhr.timeout = 10000;
         xhr.onreadystatechange = function () {
           if (xhr.readyState !== 4) {
             return;
           }
-          if (xhr.status === 200) {
-            setText("health-status", "OK (HTTP 200)", "status-ok");
-            setText("health-detail", xhr.responseText);
-            appendLog("Health OK: " + xhr.responseText);
-          } else {
-            setText("health-status", "Failed (HTTP " + xhr.status + ")", "status-err");
-            setText("health-detail", xhr.responseText || "No response body");
-            appendLog("Health failed: HTTP " + xhr.status);
+          var parsed = null;
+          try {
+            parsed = JSON.parse(xhr.responseText);
+          } catch (e) {
+            parsed = null;
           }
+          callback(xhr.status, parsed);
         };
         xhr.onerror = function () {
-          setText("health-status", "Network Error", "status-err");
-          appendLog("Health XHR network error");
+          callback(0, null);
         };
         xhr.ontimeout = function () {
-          setText("health-status", "Timeout", "status-err");
-          appendLog("Health XHR timed out");
+          callback(0, null);
         };
-        xhr.send();
+        xhr.send(JSON.stringify(bodyObj));
+      }
+
+      function stopPairingPoll() {
+        if (pollIntervalId !== null) {
+          window.clearInterval(pollIntervalId);
+          pollIntervalId = null;
+        }
+      }
+
+      function startPairing() {
+        stopPairingPoll();
+        pendingClaimSecret = generateRandomHex(24);
+        setText("pair-status", "Requesting pairing...", "status-warn");
+        setText("pair-role", "—");
+        appendLog("Sending pairing request for " + deviceId);
+
+        postJson("/api/v1/pairing/request", {
+          device_id: deviceId,
+          device_name: detectDeviceName(),
+          claim_secret: pendingClaimSecret
+        }, function (status, data) {
+          if (status === 201 && data && data.request_id) {
+            pendingRequestId = data.request_id;
+            setText("pair-status", "Pending approval on MintDeck desktop...", "status-warn");
+            appendLog("Pairing request created (" + pendingRequestId + "). Waiting for desktop approval...");
+            pollIntervalId = window.setInterval(pollPairingStatus, 2000);
+          } else {
+            var msg = (data && data.error && data.error.message) || ("HTTP " + status);
+            setText("pair-status", "Pairing request failed (" + msg + ")", "status-err");
+            appendLog("Pairing request failed: " + msg);
+          }
+        });
+      }
+
+      function pollPairingStatus() {
+        if (!pendingRequestId || !pendingClaimSecret) {
+          stopPairingPoll();
+          return;
+        }
+        postJson("/api/v1/pairing/status", {
+          request_id: pendingRequestId,
+          claim_secret: pendingClaimSecret
+        }, function (status, data) {
+          if (status !== 200 || !data) {
+            return;
+          }
+          if (data.status === "approved") {
+            stopPairingPoll();
+            claimPairing();
+          } else if (data.status === "rejected") {
+            stopPairingPoll();
+            setText("pair-status", "Pairing rejected on desktop", "status-err");
+            appendLog("Pairing request was rejected by desktop admin");
+          } else if (data.status === "expired" || data.status === "cancelled_shutdown") {
+            stopPairingPoll();
+            setText("pair-status", "Pairing expired; click Request Pairing", "status-err");
+            appendLog("Pairing request ended with status: " + data.status);
+          }
+        });
+      }
+
+      function claimPairing() {
+        setText("pair-status", "Approved! Claiming device credential...", "status-warn");
+        postJson("/api/v1/pairing/claim", {
+          request_id: pendingRequestId,
+          claim_secret: pendingClaimSecret
+        }, function (status, data) {
+          pendingClaimSecret = null;
+          pendingRequestId = null;
+          if (status === 200 && data && data.token) {
+            deviceToken = data.token;
+            safeSetStorage(STORAGE_TOKEN, deviceToken);
+            safeSetStorage(STORAGE_ROLE, data.role || "viewer");
+            setText("pair-status", "Paired", "status-ok");
+            setText("pair-role", data.role || "viewer", "status-ok");
+            appendLog("Device paired successfully as role=" + (data.role || "viewer"));
+            connectWs();
+          } else {
+            var msg = (data && data.error && data.error.message) || ("HTTP " + status);
+            setText("pair-status", "Claim failed (" + msg + ")", "status-err");
+            appendLog("Claim failed: " + msg);
+          }
+        });
       }
 
       function clearWsTimers() {
@@ -237,27 +381,21 @@
 
       function sendPing() {
         if (!ws || ws.readyState !== 1) {
-          appendLog("Cannot send ping: WebSocket is not open");
           return;
         }
         if (pongTimeoutId !== null) {
           window.clearTimeout(pongTimeoutId);
         }
         pongTimeoutId = window.setTimeout(function () {
-          appendLog("Pong timeout (" + PONG_TIMEOUT_MS + " ms); closing WebSocket");
+          appendLog("Pong timeout; closing WebSocket");
           setText("ws-status", "Pong Timeout", "status-err");
           if (ws) {
-            try {
-              ws.close();
-            } catch (e) {
-              // ignore close error
-            }
+            try { ws.close(); } catch (e) {}
           }
         }, PONG_TIMEOUT_MS);
 
         try {
           ws.send('{"type":"ping"}');
-          appendLog("Sent JSON ping");
         } catch (err) {
           appendLog("Send ping failed: " + String(err));
         }
@@ -266,20 +404,19 @@
       function disconnectWs() {
         clearWsTimers();
         if (ws) {
-          try {
-            ws.close(1000, "client disconnect");
-          } catch (err) {
-            appendLog("Close error: " + String(err));
-          }
+          try { ws.close(1000, "client disconnect"); } catch (err) {}
           ws = null;
         }
         setText("ws-status", "Disconnected", "status-warn");
       }
 
       function connectWs() {
+        if (!deviceToken) {
+          appendLog("Cannot connect WS before pairing completes");
+          return;
+        }
         if (typeof window.WebSocket === "undefined") {
           setText("ws-status", "Unsupported Browser", "status-err");
-          appendLog("WebSocket API is not available");
           return;
         }
 
@@ -293,28 +430,42 @@
           ws = new window.WebSocket(url);
         } catch (err) {
           setText("ws-status", "Connection Error", "status-err");
-          appendLog("WebSocket constructor failed: " + String(err));
           return;
         }
 
         ws.onopen = function () {
-          setText("ws-status", "Connected (WS)", "status-ok");
-          appendLog("WS connected");
-          sendPing();
-          pingIntervalId = window.setInterval(sendPing, PING_INTERVAL_MS);
+          setText("ws-status", "Authenticating...", "status-warn");
+          ws.send(JSON.stringify({
+            type: "auth",
+            token: deviceToken,
+            device_id: deviceId
+          }));
         };
 
         ws.onmessage = function (event) {
           var raw = event && event.data ? String(event.data) : "";
-          appendLog("Received: " + raw);
           try {
             var msg = JSON.parse(raw);
-            if (msg && msg.type === "pong") {
+            if (msg && msg.type === "auth.ok") {
+              setText("ws-status", "Authenticated (WS)", "status-ok");
+              setText("pair-status", "Paired & Connected", "status-ok");
+              setText("pair-role", msg.role || "viewer", "status-ok");
+              appendLog("WS authenticated as " + msg.role);
+              sendPing();
+              pingIntervalId = window.setInterval(sendPing, PING_INTERVAL_MS);
+            } else if (msg && msg.type === "pong") {
               if (pongTimeoutId !== null) {
                 window.clearTimeout(pongTimeoutId);
                 pongTimeoutId = null;
               }
               setText("ws-pong", new Date().toLocaleTimeString(), "status-ok");
+            } else if (msg && msg.type === "server.error") {
+              appendLog("Server error: " + msg.code + " - " + msg.message);
+              if (msg.code === "UNAUTHORIZED") {
+                safeRemoveStorage(STORAGE_TOKEN);
+                deviceToken = null;
+                setText("pair-status", "Token rejected/revoked; re-pair required", "status-err");
+              }
             }
           } catch (err) {
             appendLog("Non-JSON message received");
@@ -323,7 +474,6 @@
 
         ws.onerror = function () {
           setText("ws-status", "Socket Error", "status-err");
-          appendLog("WS socket error");
         };
 
         ws.onclose = function (event) {
@@ -337,18 +487,39 @@
 
       function bindClick(id, fn) {
         var el = byId(id);
-        if (el) {
-          el.onclick = fn;
-        }
+        if (el) { el.onclick = fn; }
       }
 
       function init() {
-        bindClick("btn-health", checkHealth);
+        deviceId = safeGetStorage(STORAGE_DEVICE_ID);
+        if (!deviceId) {
+          deviceId = "dev_" + generateRandomHex(8);
+          safeSetStorage(STORAGE_DEVICE_ID, deviceId);
+        }
+        setText("dev-id", deviceId);
+
+        bindClick("btn-pair-retry", startPairing);
+        bindClick("btn-pair-reset", function () {
+          disconnectWs();
+          stopPairingPoll();
+          safeRemoveStorage(STORAGE_TOKEN);
+          safeRemoveStorage(STORAGE_ROLE);
+          deviceToken = null;
+          setText("pair-status", "Local token cleared", "status-warn");
+          setText("pair-role", "—");
+        });
         bindClick("btn-ws-connect", connectWs);
         bindClick("btn-ws-ping", sendPing);
         bindClick("btn-ws-close", disconnectWs);
-        checkHealth();
-        connectWs();
+
+        deviceToken = safeGetStorage(STORAGE_TOKEN);
+        if (deviceToken) {
+          setText("pair-status", "Restored saved credential", "status-ok");
+          setText("pair-role", safeGetStorage(STORAGE_ROLE) || "—");
+          connectWs();
+        } else {
+          startPairing();
+        }
       }
 
       if (document.readyState === "loading") {

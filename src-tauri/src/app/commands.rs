@@ -1,13 +1,15 @@
-//! Local desktop Tauri IPC commands (Phases 1–3).
+//! Local desktop Tauri IPC commands (Phases 1–4).
 //!
-//! All commands here are local-only desktop interfaces; remote LAN APIs are
-//! never routed through Tauri IPC.
+//! All commands here are local-only desktop Admin interfaces; remote LAN APIs
+//! are never routed through Tauri IPC.
 
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 use tracing::{debug, error, info};
 
-use crate::app::{AppInfo, AppState, FoundationHealth, FrontendReadyAck};
+use crate::app::{AppInfo, AppState, ConnectionQrInfo, FoundationHealth, FrontendReadyAck};
+use crate::devices::{PairedDeviceView, PendingPairingInfo};
 use crate::error::{AppError, IpcError};
+use crate::security::auth::RemoteRole;
 use crate::server::network::{self, NetworkInterfaceInfo};
 use crate::server::ServerStatusSnapshot;
 use crate::settings::AppSettings;
@@ -113,6 +115,21 @@ pub fn get_server_status(state: State<'_, AppState>) -> Result<ServerStatusSnaps
     Ok(status)
 }
 
+/// Returns the local SVG QR code and dashboard URL when the server is `Running`.
+#[tauri::command]
+pub fn get_connection_qr(state: State<'_, AppState>) -> Result<ConnectionQrInfo, IpcError> {
+    let qr_info = state.connection_qr().map_err(|err| {
+        error!(error = %err, "Failed to generate connection QR code");
+        IpcError::from(err)
+    })?;
+    info!(
+        available = qr_info.available,
+        status = qr_info.status_code,
+        "IPC get_connection_qr succeeded"
+    );
+    Ok(qr_info)
+}
+
 /// Lists eligible IPv4 LAN network interfaces discovered on the local host.
 #[tauri::command]
 pub fn list_network_interfaces() -> Result<Vec<NetworkInterfaceInfo>, IpcError> {
@@ -157,4 +174,74 @@ pub async fn select_network_interface(
         "IPC select_network_interface completed"
     );
     Ok(snapshot)
+}
+
+/// Lists currently pending RAM-only pairing requests for local desktop approval.
+#[tauri::command]
+pub fn list_pending_pairings(
+    state: State<'_, AppState>,
+) -> Result<Vec<PendingPairingInfo>, IpcError> {
+    state.pairing().list_pending_pairings().map_err(|err| {
+        error!(error = %err, "Failed to list pending pairing requests");
+        IpcError::from(err)
+    })
+}
+
+/// Approves a pending pairing request locally with an explicit `viewer` or `controller` role.
+#[tauri::command]
+pub fn approve_pairing(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request_id: String,
+    role: String,
+) -> Result<(), IpcError> {
+    let parsed_role = RemoteRole::parse_strict(&role).map_err(IpcError::from)?;
+    state
+        .pairing()
+        .approve_pairing(&request_id, parsed_role)
+        .map_err(|err| {
+            error!(error = %err, "Failed to approve pairing request");
+            IpcError::from(err)
+        })?;
+    let _ = app.emit("pairing://updated", ());
+    Ok(())
+}
+
+/// Rejects a pending pairing request locally.
+#[tauri::command]
+pub fn reject_pairing(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request_id: String,
+) -> Result<(), IpcError> {
+    state.pairing().reject_pairing(&request_id).map_err(|err| {
+        error!(error = %err, "Failed to reject pairing request");
+        IpcError::from(err)
+    })?;
+    let _ = app.emit("pairing://updated", ());
+    Ok(())
+}
+
+/// Lists all paired devices from SQLite along with their live connection status.
+#[tauri::command]
+pub fn list_paired_devices(state: State<'_, AppState>) -> Result<Vec<PairedDeviceView>, IpcError> {
+    state.pairing().list_paired_devices().map_err(|err| {
+        error!(error = %err, "Failed to list paired devices");
+        IpcError::from(err)
+    })
+}
+
+/// Revokes a paired device and immediately terminates its active WebSocket sessions.
+#[tauri::command]
+pub fn revoke_device(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Result<bool, IpcError> {
+    let revoked = state.pairing().revoke_device(&device_id).map_err(|err| {
+        error!(error = %err, "Failed to revoke device");
+        IpcError::from(err)
+    })?;
+    let _ = app.emit("pairing://updated", ());
+    Ok(revoked)
 }
