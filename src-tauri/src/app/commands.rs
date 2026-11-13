@@ -9,6 +9,7 @@ use tracing::{debug, error, info};
 use crate::app::{AppInfo, AppState, ConnectionQrInfo, FoundationHealth, FrontendReadyAck};
 use crate::devices::{PairedDeviceView, PendingPairingInfo};
 use crate::error::{AppError, IpcError};
+use crate::monitoring::MonitoringSnapshot;
 use crate::security::auth::RemoteRole;
 use crate::server::network::{self, NetworkInterfaceInfo};
 use crate::server::ServerStatusSnapshot;
@@ -229,6 +230,13 @@ pub fn list_paired_devices(state: State<'_, AppState>) -> Result<Vec<PairedDevic
         error!(error = %err, "Failed to list paired devices");
         IpcError::from(err)
     })
+}
+
+/// Returns the latest cached live system monitoring snapshot from the central collector.
+#[tauri::command]
+pub fn get_monitoring_snapshot(state: State<'_, AppState>) -> Result<MonitoringSnapshot, IpcError> {
+    let snap = state.monitoring().latest_snapshot();
+    Ok((*snap).clone())
 }
 
 /// Revokes a paired device and immediately terminates its active WebSocket sessions.

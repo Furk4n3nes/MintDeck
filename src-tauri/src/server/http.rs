@@ -32,6 +32,7 @@ use tracing::warn;
 
 use crate::devices::DevicePairingService;
 use crate::error::AppError;
+use crate::monitoring::MonitoringService;
 use crate::server::ws;
 
 /// Maximum allowed HTTP request body size (64 KiB).
@@ -55,6 +56,7 @@ pub struct HttpServerState {
     pub shutdown_token: CancellationToken,
     pub ws_idle_timeout: Duration,
     pub pairing: Option<Arc<DevicePairingService>>,
+    pub monitoring: Option<Arc<MonitoringService>>,
     pub on_pairing_changed: Option<PairingChangeCallback>,
 }
 
@@ -65,6 +67,7 @@ impl HttpServerState {
         shutdown_token: CancellationToken,
         ws_idle_timeout: Duration,
         pairing: Option<Arc<DevicePairingService>>,
+        monitoring: Option<Arc<MonitoringService>>,
         on_pairing_changed: Option<PairingChangeCallback>,
     ) -> Self {
         let expected_host = format!("{bind_ip}:{port}");
@@ -77,6 +80,7 @@ impl HttpServerState {
             shutdown_token,
             ws_idle_timeout,
             pairing,
+            monitoring,
             on_pairing_changed,
         }
     }
@@ -120,6 +124,10 @@ pub fn build_router(state: Arc<HttpServerState>) -> Router {
         .route("/api/v1/pairing/status", post(pairing_status_handler))
         .route("/api/v1/pairing/claim", post(pairing_claim_handler))
         .route("/api/v1/auth/me", get(auth_me_handler))
+        .route(
+            "/api/v1/monitoring/current",
+            get(monitoring_current_handler),
+        )
         .fallback(not_found_handler)
         .layer(RequestBodyLimitLayer::new(MAX_HTTP_BODY_BYTES))
         .layer(middleware::from_fn(request_timeout_middleware))
@@ -183,7 +191,7 @@ async fn health_handler() -> impl IntoResponse {
             status: "ok",
             service: "mintdeck",
             version: env!("CARGO_PKG_VERSION"),
-            phase: 4,
+            phase: 5,
         }),
     )
 }
@@ -338,6 +346,47 @@ async fn auth_me_handler(
             "Invalid or revoked device token",
         ),
     }
+}
+
+async fn monitoring_current_handler(
+    State(state): State<Arc<HttpServerState>>,
+    headers: HeaderMap,
+) -> Response {
+    let (Some(pairing), Some(monitoring)) = (&state.pairing, &state.monitoring) else {
+        return error_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "Monitoring service unavailable",
+        );
+    };
+
+    let Some(token) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+    else {
+        return error_json(
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHORIZED",
+            "Missing or invalid Authorization Bearer token",
+        );
+    };
+
+    if pairing.authenticate_token(token, None).is_err() {
+        return error_json(
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHORIZED",
+            "Invalid or revoked device token",
+        );
+    }
+
+    let snapshot = monitoring.latest_snapshot();
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json((*snapshot).clone()),
+    )
+        .into_response()
 }
 
 async fn not_found_handler() -> impl IntoResponse {

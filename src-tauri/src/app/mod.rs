@@ -16,6 +16,7 @@ use crate::app::lifecycle::{LifecycleCoordinator, ShutdownReport, WindowCloseDec
 use crate::database::Database;
 use crate::devices::DevicePairingService;
 use crate::error::{AppError, AppResult};
+use crate::monitoring::MonitoringService;
 use crate::security::auth::{pepper_path_for_db, HostPepper};
 use crate::security::qr;
 use crate::server::{ServerLimits, ServerManager, ServerStatus, ServerStatusSnapshot};
@@ -82,6 +83,7 @@ pub struct AppState {
     frontend_ready_emitted: AtomicBool,
     lifecycle: Arc<LifecycleCoordinator>,
     pairing: Arc<DevicePairingService>,
+    monitoring: Arc<MonitoringService>,
     server: Arc<ServerManager>,
     background_shutdown: CancellationToken,
 }
@@ -107,11 +109,12 @@ impl AppState {
         let loaded_settings = settings::load_or_initialize(&database)?;
         let database = Arc::new(database);
         let pairing = Arc::new(DevicePairingService::new(Arc::clone(&database), pepper)?);
+        let monitoring = Arc::new(MonitoringService::new());
 
         let info = AppInfo {
             name: "MintDeck",
             version: env!("CARGO_PKG_VERSION"),
-            phase: "Phase 4 – QR Device Connection and Device Pairing",
+            phase: "Phase 5 – Live System Monitoring Engine",
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
             desktop_environment: std::env::var("XDG_CURRENT_DESKTOP")
@@ -120,11 +123,12 @@ impl AppState {
                 .unwrap_or_else(|_| "unknown".to_string()),
         };
 
-        let server = Arc::new(ServerManager::with_limits_and_pairing(
+        let server = Arc::new(ServerManager::with_services(
             loaded_settings.server_port,
             loaded_settings.network_interface.clone(),
             ServerLimits::default(),
             Some(Arc::clone(&pairing)),
+            Some(Arc::clone(&monitoring)),
         ));
 
         Ok(Self {
@@ -134,6 +138,7 @@ impl AppState {
             frontend_ready_emitted: AtomicBool::new(false),
             lifecycle: Arc::new(LifecycleCoordinator::new()),
             pairing,
+            monitoring,
             server,
             background_shutdown: CancellationToken::new(),
         })
@@ -153,6 +158,10 @@ impl AppState {
 
     pub fn pairing(&self) -> Arc<DevicePairingService> {
         Arc::clone(&self.pairing)
+    }
+
+    pub fn monitoring(&self) -> Arc<MonitoringService> {
+        Arc::clone(&self.monitoring)
     }
 
     pub fn server(&self) -> Arc<ServerManager> {
@@ -281,6 +290,7 @@ pub fn request_async_shutdown(app_handle: AppHandle, reason: &'static str) {
 
     let server = state.server();
     let pairing = state.pairing();
+    let monitoring = state.monitoring();
     let lifecycle = state.lifecycle_arc();
     let database = state.database_arc();
 
@@ -288,7 +298,10 @@ pub fn request_async_shutdown(app_handle: AppHandle, reason: &'static str) {
         // 1. Stop embedded HTTP/WS server, close WebSockets, and release port.
         server.stop().await;
 
-        // 2. Invalidate any in-memory pending pairing requests and run SQLite WAL
+        // 2. Ensure central monitoring collector has stopped cleanly.
+        monitoring.wait_stopped().await;
+
+        // 3. Invalidate any in-memory pending pairing requests and run SQLite WAL
         //    checkpoint off the async runtime.
         let ckpt_res = tokio::task::spawn_blocking(move || {
             let _ = pairing.invalidate_pending_on_shutdown();

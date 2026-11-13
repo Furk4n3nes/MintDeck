@@ -2116,6 +2116,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "if-addrs",
+ "libc",
  "qrcode",
  "rusqlite",
  "serde",

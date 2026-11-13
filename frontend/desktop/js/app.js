@@ -428,6 +428,90 @@
 
     applyTheme(settings.application_theme);
     setConnectedBadge("IPC Connected (app://ready)");
+    startDesktopMonitoringPoll(invoke);
+  }
+
+  function formatBytes(b) {
+    if (b === null || b === undefined) { return "Unavailable"; }
+    if (b < 1024) { return b + " B"; }
+    if (b < 1024 * 1024) { return (b / 1024).toFixed(1) + " KiB"; }
+    if (b < 1024 * 1024 * 1024) { return (b / (1024 * 1024)).toFixed(1) + " MiB"; }
+    return (b / (1024 * 1024 * 1024)).toFixed(2) + " GiB";
+  }
+
+  function renderMonitoringSnapshot(snap) {
+    if (!snap) { return; }
+    var stEl = document.getElementById("mon-status");
+    if (stEl) {
+      stEl.textContent = snap.collector_running ? "Running (1s central collector)" : "Stopped";
+      stEl.className = snap.collector_running ? "status-ok" : "status-muted";
+    }
+    var cpuText = snap.cpu.total_usage_percent !== null
+      ? snap.cpu.total_usage_percent.toFixed(1) + "% (" + snap.cpu.logical_cores + " cores)"
+      : "Sampling... (" + snap.cpu.logical_cores + " cores)";
+    if (snap.cpu.temperature_celsius !== null) {
+      cpuText += " | " + snap.cpu.temperature_celsius.toFixed(1) + " C";
+    }
+    setText("mon-cpu", cpuText);
+
+    setText(
+      "mon-ram",
+      formatBytes(snap.memory.used_bytes) + " / " + formatBytes(snap.memory.total_bytes) +
+      " (" + snap.memory.usage_percent.toFixed(1) + "%)"
+    );
+
+    if (snap.disk && snap.disk.mounts && snap.disk.mounts.length > 0) {
+      var root = snap.disk.mounts[0];
+      setText(
+        "mon-disk",
+        root.mount_point + ": " + formatBytes(root.used_bytes) + " / " + formatBytes(root.total_bytes) +
+        " (" + root.usage_percent.toFixed(1) + "%)"
+      );
+    } else {
+      setText("mon-disk", "Unavailable");
+    }
+
+    if (snap.network && snap.network.length > 0) {
+      var rx = 0;
+      var tx = 0;
+      var hasRates = false;
+      for (var i = 0; i < snap.network.length; i++) {
+        if (snap.network[i].rx_bytes_per_sec !== null) {
+          rx += snap.network[i].rx_bytes_per_sec;
+          hasRates = true;
+        }
+        if (snap.network[i].tx_bytes_per_sec !== null) {
+          tx += snap.network[i].tx_bytes_per_sec;
+          hasRates = true;
+        }
+      }
+      setText("mon-net", hasRates ? ("DL " + formatBytes(rx) + "/s | UL " + formatBytes(tx) + "/s") : "Sampling...");
+    } else {
+      setText("mon-net", "No active interfaces");
+    }
+
+    if (snap.gpus && snap.gpus.length > 0) {
+      var g = snap.gpus[0];
+      var gText = g.name;
+      if (g.utilization_percent !== null) { gText += " | " + g.utilization_percent.toFixed(0) + "%"; }
+      if (g.temperature_celsius !== null) { gText += " | " + g.temperature_celsius.toFixed(1) + " C"; }
+      setText("mon-gpu", gText);
+    } else {
+      setText("mon-gpu", "Unavailable / no DRM GPU detected");
+    }
+  }
+
+  function startDesktopMonitoringPoll(invoke) {
+    async function poll() {
+      try {
+        var snap = await invoke("get_monitoring_snapshot");
+        renderMonitoringSnapshot(snap);
+      } catch (e) {
+        // ignore transient poll errors
+      }
+    }
+    poll();
+    window.setInterval(poll, 1500);
   }
 
   function wireControls(invoke) {

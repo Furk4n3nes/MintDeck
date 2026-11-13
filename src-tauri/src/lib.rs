@@ -62,6 +62,7 @@ pub fn run() -> AppResult<()> {
                 }));
 
             spawn_server_startup(handle.clone());
+            spawn_monitoring_startup(handle.clone());
             spawn_unix_signal_watcher(handle.clone());
             spawn_interface_watcher(handle);
 
@@ -102,6 +103,7 @@ pub fn run() -> AppResult<()> {
             app::commands::reject_pairing,
             app::commands::list_paired_devices,
             app::commands::revoke_device,
+            app::commands::get_monitoring_snapshot,
         ])
         .build(tauri::generate_context!())
         .map_err(|err| AppError::Runtime(format!("failed to build Tauri application: {err}")))?;
@@ -127,6 +129,17 @@ pub fn run() -> AppResult<()> {
     });
 
     Ok(())
+}
+
+fn spawn_monitoring_startup(app_handle: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let state = app_handle.state::<AppState>();
+        let monitoring = state.monitoring();
+        let shutdown_token = state.background_shutdown();
+        monitoring
+            .start(crate::monitoring::DEFAULT_SAMPLE_INTERVAL, shutdown_token)
+            .await;
+    });
 }
 
 fn spawn_server_startup(app_handle: AppHandle) {

@@ -1,5 +1,7 @@
 //! WebSocket endpoint (`/api/v1/ws`) with strict Origin validation, initial
-//! `auth` frame verification, immediate revocation termination, JSON ping/pong
+//! `auth` frame verification, category-filtered live monitoring broadcast
+//! (`monitoring.subscribe`, `monitoring.unsubscribe`, `monitoring.snapshot`,
+//! `monitoring.update`), immediate revocation termination, JSON ping/pong
 //! heartbeat, message size limit, idle timeout, and clean shutdown Close frame.
 
 use std::sync::Arc;
@@ -12,11 +14,13 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::sync::broadcast;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use crate::devices::AuthenticatedDevice;
+use crate::monitoring::{FilteredMonitoringPayload, MonitoringCategory, MonitoringSnapshot};
 use crate::server::http::HttpServerState;
 
 /// Maximum allowed WebSocket message and frame payload size (64 KiB).
@@ -31,6 +35,7 @@ struct IncomingWsEnvelope {
     msg_type: String,
     token: Option<String>,
     device_id: Option<String>,
+    categories: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -45,6 +50,20 @@ struct AuthOkMessage<'a> {
     msg_type: &'static str,
     device_id: &'a str,
     role: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct MonitoringSubscriptionAck {
+    #[serde(rename = "type")]
+    msg_type: &'static str,
+    categories: Vec<MonitoringCategory>,
+}
+
+#[derive(Debug, Serialize)]
+struct MonitoringDataFrame {
+    #[serde(rename = "type")]
+    msg_type: &'static str,
+    data: FilteredMonitoringPayload,
 }
 
 #[derive(Debug, Serialize)]
@@ -118,6 +137,8 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<HttpServerState>
 
     let session_revoke_token = CancellationToken::new();
     let mut authed: Option<AuthenticatedDevice> = None;
+    let mut subscribed_categories: Vec<MonitoringCategory> = Vec::new();
+    let mut monitoring_rx: Option<broadcast::Receiver<Arc<MonitoringSnapshot>>> = None;
 
     loop {
         tokio::select! {
@@ -154,6 +175,27 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<HttpServerState>
                     .await;
                 break;
             }
+            broadcast_res = recv_monitoring(&mut monitoring_rx), if monitoring_rx.is_some() && !subscribed_categories.is_empty() && authed.is_some() => {
+                match broadcast_res {
+                    Ok(snapshot) => {
+                        let filtered = snapshot.filter_categories(&subscribed_categories);
+                        if let Ok(payload) = serde_json::to_string(&MonitoringDataFrame {
+                            msg_type: "monitoring.update",
+                            data: filtered,
+                        }) {
+                            if socket.send(Message::Text(payload.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        debug!(skipped, "Slow WS client lagged behind monitoring broadcast; continuing");
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        monitoring_rx = None;
+                    }
+                }
+            }
             maybe_msg = socket.recv() => {
                 match maybe_msg {
                     Some(Ok(msg)) => {
@@ -164,6 +206,8 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<HttpServerState>
                             &state,
                             &mut authed,
                             &session_revoke_token,
+                            &mut subscribed_categories,
+                            &mut monitoring_rx,
                         )
                         .await
                         {
@@ -191,12 +235,23 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<HttpServerState>
     info!("WebSocket session terminated");
 }
 
+async fn recv_monitoring(
+    rx: &mut Option<broadcast::Receiver<Arc<MonitoringSnapshot>>>,
+) -> Result<Arc<MonitoringSnapshot>, broadcast::error::RecvError> {
+    match rx.as_mut() {
+        Some(r) => r.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn handle_incoming_message(
     socket: &mut WebSocket,
     msg: Message,
     state: &HttpServerState,
     authed: &mut Option<AuthenticatedDevice>,
     session_revoke_token: &CancellationToken,
+    subscribed_categories: &mut Vec<MonitoringCategory>,
+    monitoring_rx: &mut Option<broadcast::Receiver<Arc<MonitoringSnapshot>>>,
 ) -> bool {
     match msg {
         Message::Text(text) => {
@@ -280,6 +335,93 @@ async fn handle_incoming_message(
                         }
                     }
                 }
+                "monitoring.subscribe" => {
+                    if authed.is_none() {
+                        return send_ws_error(
+                            socket,
+                            "UNAUTHORIZED",
+                            "WebSocket authentication required before subscribing to monitoring",
+                        )
+                        .await;
+                    }
+                    let Some(monitoring) = &state.monitoring else {
+                        return send_ws_error(
+                            socket,
+                            "SERVICE_UNAVAILABLE",
+                            "Monitoring service unavailable",
+                        )
+                        .await;
+                    };
+
+                    let parsed_cats = match env.categories {
+                        Some(raw_list) => {
+                            if raw_list.len() > MonitoringCategory::ALL.len() {
+                                return send_ws_error(
+                                    socket,
+                                    "BAD_REQUEST",
+                                    "Too many monitoring categories requested",
+                                )
+                                .await;
+                            }
+                            let mut cats = Vec::new();
+                            for item in raw_list {
+                                match MonitoringCategory::parse_strict(&item) {
+                                    Some(c) if !cats.contains(&c) => cats.push(c),
+                                    Some(_) => {}
+                                    None => {
+                                        return send_ws_error(
+                                            socket,
+                                            "BAD_REQUEST",
+                                            "Unknown monitoring category",
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
+                            cats
+                        }
+                        None => MonitoringCategory::ALL.to_vec(),
+                    };
+
+                    *subscribed_categories = parsed_cats.clone();
+                    if monitoring_rx.is_none() {
+                        *monitoring_rx = Some(monitoring.subscribe());
+                    }
+
+                    if let Ok(ack) = serde_json::to_string(&MonitoringSubscriptionAck {
+                        msg_type: "monitoring.subscription",
+                        categories: parsed_cats.clone(),
+                    }) {
+                        if socket.send(Message::Text(ack.into())).await.is_err() {
+                            return false;
+                        }
+                    }
+
+                    if !parsed_cats.is_empty() {
+                        let snap = monitoring.latest_snapshot();
+                        let filtered = snap.filter_categories(&parsed_cats);
+                        if let Ok(frame) = serde_json::to_string(&MonitoringDataFrame {
+                            msg_type: "monitoring.snapshot",
+                            data: filtered,
+                        }) {
+                            if socket.send(Message::Text(frame.into())).await.is_err() {
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                }
+                "monitoring.unsubscribe" => {
+                    subscribed_categories.clear();
+                    *monitoring_rx = None;
+                    if let Ok(ack) = serde_json::to_string(&MonitoringSubscriptionAck {
+                        msg_type: "monitoring.subscription",
+                        categories: Vec::new(),
+                    }) {
+                        return socket.send(Message::Text(ack.into())).await.is_ok();
+                    }
+                    true
+                }
                 _ => {
                     if authed.is_none() {
                         return send_ws_error(
@@ -292,7 +434,7 @@ async fn handle_incoming_message(
                     send_ws_error(
                         socket,
                         "SERVICE_UNAVAILABLE",
-                        "Protected telemetry and remote action operations are scheduled for later phases",
+                        "Requested operation is scheduled for a later phase",
                     )
                     .await
                 }

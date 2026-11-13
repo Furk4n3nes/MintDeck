@@ -30,6 +30,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::devices::DevicePairingService;
 use crate::error::{AppError, AppResult};
+use crate::monitoring::MonitoringService;
 use crate::server::http::{build_router, HttpServerState, PairingChangeCallback};
 use crate::server::network::{InterfaceSelection, NetworkInterfaceInfo};
 
@@ -122,6 +123,7 @@ pub struct ServerManager {
     status: RwLock<ServerStatusSnapshot>,
     running: AsyncMutex<Option<RunningServerHandle>>,
     pairing: Option<Arc<DevicePairingService>>,
+    monitoring: Option<Arc<MonitoringService>>,
     on_pairing_changed: RwLock<Option<PairingChangeCallback>>,
 }
 
@@ -141,7 +143,7 @@ impl ServerManager {
         configured_interface: String,
         limits: ServerLimits,
     ) -> Self {
-        Self::with_limits_and_pairing(configured_port, configured_interface, limits, None)
+        Self::with_services(configured_port, configured_interface, limits, None, None)
     }
 
     /// Creates a new [`ServerManager`] wired with [`DevicePairingService`].
@@ -150,6 +152,17 @@ impl ServerManager {
         configured_interface: String,
         limits: ServerLimits,
         pairing: Option<Arc<DevicePairingService>>,
+    ) -> Self {
+        Self::with_services(configured_port, configured_interface, limits, pairing, None)
+    }
+
+    /// Creates a new [`ServerManager`] wired with pairing and monitoring services.
+    pub fn with_services(
+        configured_port: u16,
+        configured_interface: String,
+        limits: ServerLimits,
+        pairing: Option<Arc<DevicePairingService>>,
+        monitoring: Option<Arc<MonitoringService>>,
     ) -> Self {
         let initial = ServerStatusSnapshot {
             status: ServerStatus::Stopped,
@@ -168,6 +181,7 @@ impl ServerManager {
             status: RwLock::new(initial),
             running: AsyncMutex::new(None),
             pairing,
+            monitoring,
             on_pairing_changed: RwLock::new(None),
         }
     }
@@ -395,6 +409,7 @@ impl ServerManager {
             shutdown_token.clone(),
             self.limits.ws_idle_timeout,
             self.pairing.clone(),
+            self.monitoring.clone(),
             pairing_cb,
         ));
         let router = build_router(http_state);
