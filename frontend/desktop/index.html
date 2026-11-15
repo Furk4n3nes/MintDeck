@@ -57,15 +57,31 @@
     </section>
 
     <section id="section-monitoring" class="card" aria-labelledby="mon-heading">
-      <h2 id="mon-heading">Live System Monitoring</h2>
+      <div class="card-header-row">
+        <h2 id="mon-heading">Live System Monitoring</h2>
+        <div class="list-item-actions">
+          <label for="proc-sort" class="control-label">Processes:</label>
+          <select id="proc-sort" class="select-input" style="min-width: 140px;">
+            <option value="cpu" selected>Sort by CPU %</option>
+            <option value="ram">Sort by RAM</option>
+          </select>
+        </div>
+      </div>
       <dl class="kv-grid">
         <dt>Collector Status</dt><dd id="mon-status" class="status-muted">—</dd>
-        <dt>CPU Usage</dt><dd id="mon-cpu">—</dd>
+        <dt>CPU</dt><dd id="mon-cpu">—</dd>
+        <dt>CPU Cores (GHz)</dt><dd id="mon-cpu-cores">—</dd>
         <dt>Memory (RAM)</dt><dd id="mon-ram">—</dd>
         <dt>Disk Usage</dt><dd id="mon-disk">—</dd>
         <dt>Network (DL / UL)</dt><dd id="mon-net">—</dd>
-        <dt>GPU</dt><dd id="mon-gpu">—</dd>
+        <dt>GPUs</dt><dd id="mon-gpu">—</dd>
       </dl>
+      <div class="control-row" style="display:block;">
+        <div class="control-label" style="margin-bottom:0.4rem;">Top Processes</div>
+        <div id="mon-procs" class="list-container">
+          <p class="hint-text">Sampling processes...</p>
+        </div>
+      </div>
     </section>
 
     <section id="section-server-status" class="card" aria-labelledby="server-heading">

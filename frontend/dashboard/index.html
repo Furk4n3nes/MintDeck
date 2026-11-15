@@ -137,11 +137,17 @@
     <div class="card">
       <h2>Live System Monitoring</h2>
       <div class="row"><span class="label">CPU:</span><span id="m-cpu">—</span></div>
+      <div class="row"><span class="label">CPU Cores:</span><span id="m-cpu-cores">—</span></div>
       <div class="row"><span class="label">RAM:</span><span id="m-ram">—</span></div>
       <div class="row"><span class="label">Disk:</span><span id="m-disk">—</span></div>
       <div class="row"><span class="label">Network:</span><span id="m-net">—</span></div>
-      <div class="row"><span class="label">GPU:</span><span id="m-gpu">—</span></div>
-      <div class="row"><span class="label">Top Processes:</span></div>
+      <div class="row"><span class="label">GPUs:</span></div>
+      <div id="m-gpu" class="log-box" style="margin-bottom:8px;">Unavailable</div>
+      <div class="row">
+        <span class="label">Top Processes:</span>
+        <button type="button" id="btn-sort-cpu" class="btn btn-secondary">Sort: CPU</button>
+        <button type="button" id="btn-sort-ram" class="btn btn-secondary">Sort: RAM</button>
+      </div>
       <div id="m-procs" class="log-box">Waiting for monitoring data...</div>
     </div>
 
@@ -510,12 +516,52 @@
         return (b / 1073741824).toFixed(2) + " GiB";
       }
 
+      var lastProcesses = [];
+      var processSortMode = "cpu";
+
+      function renderRemoteProcesses() {
+        var sorted = lastProcesses.slice(0);
+        sorted.sort(function (a, b) {
+          if (processSortMode === "ram") {
+            return (b.memory_bytes - a.memory_bytes) || ((b.cpu_percent || -1) - (a.cpu_percent || -1));
+          }
+          var ac = (a.cpu_percent !== null && a.cpu_percent !== undefined) ? a.cpu_percent : -1;
+          var bc = (b.cpu_percent !== null && b.cpu_percent !== undefined) ? b.cpu_percent : -1;
+          return (bc - ac) || (b.memory_bytes - a.memory_bytes);
+        });
+        var lines = [];
+        var limit = sorted.length < 10 ? sorted.length : 10;
+        for (var j = 0; j < limit; j++) {
+          var p = sorted[j];
+          var cpuTxt = (p.cpu_percent !== null && p.cpu_percent !== undefined) ? (p.cpu_percent.toFixed(1) + "%") : "N/A";
+          var ramPct = (p.memory_percent !== null && p.memory_percent !== undefined) ? (p.memory_percent.toFixed(1) + "%") : "N/A";
+          lines.push(p.name + " (PID " + p.pid + ") | CPU: " + cpuTxt + " | RAM: " + p.memory_mb.toFixed(1) + " MB (" + ramPct + ")");
+        }
+        setText("m-procs", lines.join("\n") || "No processes");
+      }
+
       function renderRemoteMonitoring(d) {
         if (d.cpu) {
-          var c = d.cpu.total_usage_percent !== null
-            ? d.cpu.total_usage_percent.toFixed(1) + "% (" + d.cpu.logical_cores + " cores)"
+          var usage = (d.cpu.total_usage_percent !== null && d.cpu.total_usage_percent !== undefined)
+            ? (d.cpu.total_usage_percent.toFixed(1) + "%")
             : "Sampling...";
-          setText("m-cpu", c);
+          var freq = (d.cpu.frequency_ghz !== null && d.cpu.frequency_ghz !== undefined)
+            ? (d.cpu.frequency_ghz.toFixed(2) + " GHz")
+            : "Unavailable";
+          var temp = (d.cpu.temperature_celsius !== null && d.cpu.temperature_celsius !== undefined)
+            ? (d.cpu.temperature_celsius.toFixed(1) + " C")
+            : "Unavailable";
+          setText("m-cpu", usage + " (" + d.cpu.logical_cores + " cores) | " + freq + " | " + temp);
+          if (d.cpu.per_core_frequency_ghz && d.cpu.per_core_frequency_ghz.length > 0) {
+            var cp = [];
+            for (var k = 0; k < d.cpu.per_core_frequency_ghz.length; k++) {
+              var fv = d.cpu.per_core_frequency_ghz[k];
+              cp.push("C" + k + ":" + (fv !== null && fv !== undefined ? fv.toFixed(2) + "G" : "N/A"));
+            }
+            setText("m-cpu-cores", cp.join(" "));
+          } else {
+            setText("m-cpu-cores", "Unavailable");
+          }
         }
         if (d.memory) {
           setText("m-ram", formatBytes(d.memory.used_bytes) + " / " + formatBytes(d.memory.total_bytes) + " (" + d.memory.usage_percent.toFixed(1) + "%)");
@@ -533,16 +579,25 @@
           setText("m-net", ok ? ("DL " + formatBytes(rx) + "/s | UL " + formatBytes(tx) + "/s") : "Sampling...");
         }
         if (d.gpus) {
-          setText("m-gpu", d.gpus.length > 0 ? d.gpus[0].name : "Unavailable");
+          if (d.gpus.length === 0) {
+            setText("m-gpu", "Unavailable");
+          } else {
+            var gl = [];
+            for (var gIdx = 0; gIdx < d.gpus.length; gIdx++) {
+              var g = d.gpus[gIdx];
+              var gu = (g.utilization_percent !== null && g.utilization_percent !== undefined) ? (g.utilization_percent.toFixed(0) + "%") : "Unavailable";
+              var gt = (g.temperature_celsius !== null && g.temperature_celsius !== undefined) ? (g.temperature_celsius.toFixed(1) + " C") : "Unavailable";
+              var gv = (g.memory_used_bytes !== null && g.memory_total_bytes !== null)
+                ? (formatBytes(g.memory_used_bytes) + "/" + formatBytes(g.memory_total_bytes))
+                : "Unavailable";
+              gl.push(g.name + " | Use: " + gu + " | Temp: " + gt + " | VRAM: " + gv);
+            }
+            setText("m-gpu", gl.join("\n"));
+          }
         }
         if (d.processes) {
-          var lines = [];
-          var limit = d.processes.length < 10 ? d.processes.length : 10;
-          for (var j = 0; j < limit; j++) {
-            var p = d.processes[j];
-            lines.push(p.pid + " " + p.name + " (" + formatBytes(p.memory_bytes) + ", " + p.state + ")");
-          }
-          setText("m-procs", lines.join("\n") || "No processes");
+          lastProcesses = d.processes;
+          renderRemoteProcesses();
         }
       }
 
@@ -572,6 +627,14 @@
         bindClick("btn-ws-connect", connectWs);
         bindClick("btn-ws-ping", sendPing);
         bindClick("btn-ws-close", disconnectWs);
+        bindClick("btn-sort-cpu", function () {
+          processSortMode = "cpu";
+          renderRemoteProcesses();
+        });
+        bindClick("btn-sort-ram", function () {
+          processSortMode = "ram";
+          renderRemoteProcesses();
+        });
 
         deviceToken = safeGetStorage(STORAGE_TOKEN);
         if (deviceToken) {

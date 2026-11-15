@@ -45,11 +45,15 @@ impl MonitoringCategory {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct CpuMetrics {
+    pub vendor: Option<String>,
+    pub model: Option<String>,
     pub total_usage_percent: Option<f32>,
     pub logical_cores: usize,
     pub per_core_usage_percent: Vec<f32>,
-    pub frequency_mhz: Option<f32>,
+    pub frequency_ghz: Option<f32>,
+    pub per_core_frequency_ghz: Vec<Option<f32>>,
     pub temperature_celsius: Option<f32>,
+    pub per_core_temperature_celsius: Vec<Option<f32>>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -97,12 +101,15 @@ pub struct ProcessInfo {
     pub user: String,
     pub cpu_percent: Option<f32>,
     pub memory_bytes: u64,
+    pub memory_mb: f32,
+    pub memory_percent: Option<f32>,
     pub state: String,
     pub start_time_ticks: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct GpuMetrics {
+    pub id: String,
     pub name: String,
     pub vendor: String,
     pub utilization_percent: Option<f32>,
@@ -116,6 +123,7 @@ pub struct GpuMetrics {
 pub struct SensorReading {
     pub chip: String,
     pub label: String,
+    pub category: String,
     pub kind: String,
     pub value: f32,
     pub unit: &'static str,

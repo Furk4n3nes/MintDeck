@@ -446,13 +446,32 @@
       stEl.textContent = snap.collector_running ? "Running (1s central collector)" : "Stopped";
       stEl.className = snap.collector_running ? "status-ok" : "status-muted";
     }
-    var cpuText = snap.cpu.total_usage_percent !== null
-      ? snap.cpu.total_usage_percent.toFixed(1) + "% (" + snap.cpu.logical_cores + " cores)"
-      : "Sampling... (" + snap.cpu.logical_cores + " cores)";
-    if (snap.cpu.temperature_celsius !== null) {
-      cpuText += " | " + snap.cpu.temperature_celsius.toFixed(1) + " C";
+
+    var cpuModel = snap.cpu.model ? (snap.cpu.model + " | ") : "";
+    var cpuUsage = snap.cpu.total_usage_percent !== null
+      ? snap.cpu.total_usage_percent.toFixed(1) + "%"
+      : "Sampling...";
+    var cpuFreq = snap.cpu.frequency_ghz !== null
+      ? snap.cpu.frequency_ghz.toFixed(2) + " GHz"
+      : "Unavailable";
+    var cpuTemp = snap.cpu.temperature_celsius !== null
+      ? snap.cpu.temperature_celsius.toFixed(1) + " °C"
+      : "Unavailable";
+    setText(
+      "mon-cpu",
+      cpuModel + cpuUsage + " (" + snap.cpu.logical_cores + " cores) | Freq: " + cpuFreq + " | Temp: " + cpuTemp
+    );
+
+    if (snap.cpu.per_core_frequency_ghz && snap.cpu.per_core_frequency_ghz.length > 0) {
+      var coreParts = [];
+      for (var c = 0; c < snap.cpu.per_core_frequency_ghz.length; c++) {
+        var f = snap.cpu.per_core_frequency_ghz[c];
+        coreParts.push("C" + c + ": " + (f !== null ? f.toFixed(2) + "G" : "N/A"));
+      }
+      setText("mon-cpu-cores", coreParts.join(" | "));
+    } else {
+      setText("mon-cpu-cores", "Unavailable");
     }
-    setText("mon-cpu", cpuText);
 
     setText(
       "mon-ram",
@@ -465,7 +484,7 @@
       setText(
         "mon-disk",
         root.mount_point + ": " + formatBytes(root.used_bytes) + " / " + formatBytes(root.total_bytes) +
-        " (" + root.usage_percent.toFixed(1) + "%)"
+        " (" + root.usage_percent.toFixed(1) + "%, " + formatBytes(root.available_bytes) + " free)"
       );
     } else {
       setText("mon-disk", "Unavailable");
@@ -487,24 +506,87 @@
       }
       setText("mon-net", hasRates ? ("DL " + formatBytes(rx) + "/s | UL " + formatBytes(tx) + "/s") : "Sampling...");
     } else {
-      setText("mon-net", "No active interfaces");
+      setText("mon-net", "Unavailable");
     }
 
-    if (snap.gpus && snap.gpus.length > 0) {
-      var g = snap.gpus[0];
-      var gText = g.name;
-      if (g.utilization_percent !== null) { gText += " | " + g.utilization_percent.toFixed(0) + "%"; }
-      if (g.temperature_celsius !== null) { gText += " | " + g.temperature_celsius.toFixed(1) + " C"; }
-      setText("mon-gpu", gText);
-    } else {
-      setText("mon-gpu", "Unavailable / no DRM GPU detected");
+    var gpuEl = document.getElementById("mon-gpu");
+    if (gpuEl) {
+      if (snap.gpus && snap.gpus.length > 0) {
+        var gpuLines = [];
+        for (var gIdx = 0; gIdx < snap.gpus.length; gIdx++) {
+          var g = snap.gpus[gIdx];
+          var u = g.utilization_percent !== null ? (g.utilization_percent.toFixed(0) + "%") : "Unavailable";
+          var t = g.temperature_celsius !== null ? (g.temperature_celsius.toFixed(1) + " °C") : "Unavailable";
+          var vram = (g.memory_used_bytes !== null && g.memory_total_bytes !== null)
+            ? (formatBytes(g.memory_used_bytes) + " / " + formatBytes(g.memory_total_bytes))
+            : "Unavailable";
+          gpuLines.push(
+            escapeHtml(g.name) + " — Usage: " + escapeHtml(u) +
+            " | Temp: " + escapeHtml(t) + " | VRAM: " + escapeHtml(vram)
+          );
+        }
+        gpuEl.innerHTML = gpuLines.join("<br />");
+      } else {
+        gpuEl.textContent = "Unavailable";
+      }
     }
+
+    renderDesktopProcesses(snap.processes || []);
   }
 
+  function renderDesktopProcesses(list) {
+    var container = document.getElementById("mon-procs");
+    if (!container) { return; }
+    var sortEl = document.getElementById("proc-sort");
+    var sortMode = sortEl ? sortEl.value : "cpu";
+
+    var sorted = list.slice(0);
+    sorted.sort(function (a, b) {
+      if (sortMode === "ram") {
+        return (b.memory_bytes - a.memory_bytes) || ((b.cpu_percent || -1) - (a.cpu_percent || -1));
+      }
+      var ac = a.cpu_percent !== null && a.cpu_percent !== undefined ? a.cpu_percent : -1;
+      var bc = b.cpu_percent !== null && b.cpu_percent !== undefined ? b.cpu_percent : -1;
+      return (bc - ac) || (b.memory_bytes - a.memory_bytes);
+    });
+
+    var limit = Math.min(sorted.length, 10);
+    if (limit === 0) {
+      container.innerHTML = "<p class=\"hint-text\">No processes available.</p>";
+      return;
+    }
+
+    var html = "";
+    for (var i = 0; i < limit; i++) {
+      var p = sorted[i];
+      var cpuStr = p.cpu_percent !== null && p.cpu_percent !== undefined ? p.cpu_percent.toFixed(1) + "%" : "Sampling...";
+      var ramPct = p.memory_percent !== null && p.memory_percent !== undefined ? p.memory_percent.toFixed(1) + "%" : "N/A";
+      html +=
+        "<div class=\"list-item\" style=\"padding:0.45rem 0.75rem;\">" +
+        "<span><strong>" + escapeHtml(p.name) + "</strong> (PID " + escapeHtml(p.pid) + ")</span>" +
+        "<span>CPU: <code>" + escapeHtml(cpuStr) + "</code> | RAM: <code>" +
+        escapeHtml(p.memory_mb.toFixed(1)) + " MB (" + escapeHtml(ramPct) + ")</code></span>" +
+        "</div>";
+    }
+    container.innerHTML = html;
+  }
+
+  var lastMonitoringSnapshot = null;
+
   function startDesktopMonitoringPoll(invoke) {
+    var sortEl = document.getElementById("proc-sort");
+    if (sortEl) {
+      sortEl.addEventListener("change", function () {
+        if (lastMonitoringSnapshot) {
+          renderDesktopProcesses(lastMonitoringSnapshot.processes || []);
+        }
+      });
+    }
+
     async function poll() {
       try {
         var snap = await invoke("get_monitoring_snapshot");
+        lastMonitoringSnapshot = snap;
         renderMonitoringSnapshot(snap);
       } catch (e) {
         // ignore transient poll errors

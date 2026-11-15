@@ -22,10 +22,10 @@ use crate::monitoring::disk::DiskCollector;
 use crate::monitoring::gpu;
 use crate::monitoring::memory;
 use crate::monitoring::models::{
-    CpuMetrics, DiskMetrics, MemoryMetrics, MonitoringSnapshot, ProcessInfo,
+    CpuMetrics, DiskMetrics, GpuMetrics, MemoryMetrics, MonitoringSnapshot, ProcessInfo,
 };
 use crate::monitoring::network::NetworkCollector;
-use crate::monitoring::processes;
+use crate::monitoring::processes::ProcessCollector;
 use crate::monitoring::sensors;
 
 /// Default central monitoring sampling interval (1 second).
@@ -34,14 +34,17 @@ pub const DEFAULT_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 /// Bounded broadcast channel capacity so slow WS consumers never block sampling.
 const BROADCAST_CAPACITY: usize = 16;
 
-/// Refresh process list every N ticks to keep CPU overhead low.
-const PROCESS_REFRESH_TICKS: u64 = 3;
+/// Refresh process list and `nvidia-smi` every N ticks to keep CPU overhead low.
+const PROCESS_REFRESH_TICKS: u64 = 2;
+const GPU_SUBPROCESS_TICKS: u64 = 2;
 
 struct CollectorInnerState {
     cpu: CpuCollector,
     disk: DiskCollector,
     network: NetworkCollector,
+    processes: ProcessCollector,
     cached_processes: Vec<ProcessInfo>,
+    cached_nvidia_gpus: Vec<GpuMetrics>,
     tick: u64,
 }
 
@@ -51,21 +54,28 @@ impl CollectorInnerState {
             cpu: CpuCollector::new(),
             disk: DiskCollector::new(),
             network: NetworkCollector::new(),
+            processes: ProcessCollector::new(),
             cached_processes: Vec::new(),
+            cached_nvidia_gpus: Vec::new(),
             tick: 0,
         }
     }
 
     fn collect_once(&mut self, running: bool) -> MonitoringSnapshot {
-        let (sensor_readings, cpu_temp) = sensors::sample_sensors();
-        let cpu = self.cpu.sample(cpu_temp);
+        let sensor_summary = sensors::sample_sensors();
+        let cpu = self.cpu.sample(
+            sensor_summary.cpu_package_temp_c,
+            &sensor_summary.per_core_temps_c,
+        );
         let mem = memory::sample_memory();
         let disk = self.disk.sample();
         let net = self.network.sample();
-        let gpus = gpu::sample_gpus();
+
+        let allow_nvidia_smi = self.tick % GPU_SUBPROCESS_TICKS == 0;
+        let gpus = gpu::sample_gpus(allow_nvidia_smi, &mut self.cached_nvidia_gpus);
 
         if self.tick % PROCESS_REFRESH_TICKS == 0 || self.cached_processes.is_empty() {
-            self.cached_processes = processes::sample_processes();
+            self.cached_processes = self.processes.sample(mem.total_bytes);
         }
         self.tick = self.tick.saturating_add(1);
 
@@ -83,7 +93,7 @@ impl CollectorInnerState {
             network: net,
             processes: self.cached_processes.clone(),
             gpus,
-            sensors: sensor_readings,
+            sensors: sensor_summary.readings,
         }
     }
 }
@@ -108,7 +118,7 @@ impl Default for MonitoringService {
 impl MonitoringService {
     pub fn new() -> Self {
         let mut inner = CollectorInnerState::new();
-        // Initial baseline sample (CPU usage and network/disk rates remain None).
+        // Initial baseline sample (CPU usage and network/disk/process rates remain None).
         let initial = Arc::new(inner.collect_once(false));
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
 
@@ -216,11 +226,15 @@ fn empty_snapshot() -> MonitoringSnapshot {
         timestamp_ms: 0,
         collector_running: false,
         cpu: CpuMetrics {
+            vendor: None,
+            model: None,
             total_usage_percent: None,
             logical_cores: 0,
             per_core_usage_percent: Vec::new(),
-            frequency_mhz: None,
+            frequency_ghz: None,
+            per_core_frequency_ghz: Vec::new(),
             temperature_celsius: None,
+            per_core_temperature_celsius: Vec::new(),
         },
         memory: MemoryMetrics {
             total_bytes: 0,
