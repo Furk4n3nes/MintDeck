@@ -63,10 +63,7 @@ impl CollectorInnerState {
 
     fn collect_once(&mut self, running: bool) -> MonitoringSnapshot {
         let sensor_summary = sensors::sample_sensors();
-        let cpu = self.cpu.sample(
-            sensor_summary.cpu_package_temp_c,
-            &sensor_summary.per_core_temps_c,
-        );
+        let cpu = self.cpu.sample(sensor_summary.cpu_package_temp_c);
         let mem = memory::sample_memory();
         let disk = self.disk.sample();
         let net = self.network.sample();
@@ -230,11 +227,8 @@ fn empty_snapshot() -> MonitoringSnapshot {
             model: None,
             total_usage_percent: None,
             logical_cores: 0,
-            per_core_usage_percent: Vec::new(),
             frequency_ghz: None,
-            per_core_frequency_ghz: Vec::new(),
             temperature_celsius: None,
-            per_core_temperature_celsius: Vec::new(),
         },
         memory: MemoryMetrics {
             total_bytes: 0,

@@ -459,19 +459,8 @@
       : "Unavailable";
     setText(
       "mon-cpu",
-      cpuModel + cpuUsage + " (" + snap.cpu.logical_cores + " cores) | Freq: " + cpuFreq + " | Temp: " + cpuTemp
+      cpuModel + cpuUsage + " | Freq: " + cpuFreq + " | Temp: " + cpuTemp
     );
-
-    if (snap.cpu.per_core_frequency_ghz && snap.cpu.per_core_frequency_ghz.length > 0) {
-      var coreParts = [];
-      for (var c = 0; c < snap.cpu.per_core_frequency_ghz.length; c++) {
-        var f = snap.cpu.per_core_frequency_ghz[c];
-        coreParts.push("C" + c + ": " + (f !== null ? f.toFixed(2) + "G" : "N/A"));
-      }
-      setText("mon-cpu-cores", coreParts.join(" | "));
-    } else {
-      setText("mon-cpu-cores", "Unavailable");
-    }
 
     setText(
       "mon-ram",

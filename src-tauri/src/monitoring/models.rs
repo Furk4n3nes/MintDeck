@@ -49,11 +49,8 @@ pub struct CpuMetrics {
     pub model: Option<String>,
     pub total_usage_percent: Option<f32>,
     pub logical_cores: usize,
-    pub per_core_usage_percent: Vec<f32>,
     pub frequency_ghz: Option<f32>,
-    pub per_core_frequency_ghz: Vec<Option<f32>>,
     pub temperature_celsius: Option<f32>,
-    pub per_core_temperature_celsius: Vec<Option<f32>>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

@@ -3,7 +3,6 @@
 //! Classifies sensors by chip and label so only verified CPU sensors are
 //! reported as CPU package/core temperatures. Never fabricates readings.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -13,7 +12,6 @@ use crate::monitoring::models::SensorReading;
 pub struct SensorSummary {
     pub readings: Vec<SensorReading>,
     pub cpu_package_temp_c: Option<f32>,
-    pub per_core_temps_c: BTreeMap<usize, f32>,
 }
 
 /// Samples all readable Linux `hwmon` temperature and fan sensors.
@@ -28,9 +26,8 @@ pub fn sample_sensors_at(hwmon_root: &Path) -> SensorSummary {
     };
 
     let mut readings = Vec::new();
-    let mut cpu_package_temp_c: Option<f32> = None;
+    let mut cpu_package_candidates: Vec<(u8, String, f32)> = Vec::new();
     let mut cpu_fallback_core_temps: Vec<f32> = Vec::new();
-    let mut per_core_temps_c: BTreeMap<usize, f32> = BTreeMap::new();
 
     for entry in entries.flatten() {
         let path = entry.path();
@@ -58,15 +55,11 @@ pub fn sample_sensors_at(hwmon_root: &Path) -> SensorSummary {
                         let category = classify_temp_sensor(&chip, &label);
                         match category {
                             "cpu_package" => {
-                                if cpu_package_temp_c.is_none() {
-                                    cpu_package_temp_c = Some(temp_c);
-                                }
+                                let priority = cpu_package_priority(&label);
+                                cpu_package_candidates.push((priority, label.clone(), temp_c));
                             }
                             "cpu_core" => {
                                 cpu_fallback_core_temps.push(temp_c);
-                                if let Some(core_idx) = parse_core_index(&label) {
-                                    per_core_temps_c.insert(core_idx, temp_c);
-                                }
                             }
                             _ => {}
                         }
@@ -103,6 +96,11 @@ pub fn sample_sensors_at(hwmon_root: &Path) -> SensorSummary {
         }
     }
 
+    // Deterministic selection: sort by priority (Package id 0 / Tdie first),
+    // then label name so multiple sensors never produce non-deterministic results.
+    cpu_package_candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut cpu_package_temp_c = cpu_package_candidates.first().map(|c| c.2);
+
     // If a verified CPU sensor (e.g. coretemp/k10temp) only exposed core temps
     // without a dedicated package label, use the max core temperature.
     if cpu_package_temp_c.is_none() && !cpu_fallback_core_temps.is_empty() {
@@ -112,7 +110,19 @@ pub fn sample_sensors_at(hwmon_root: &Path) -> SensorSummary {
     SensorSummary {
         readings,
         cpu_package_temp_c,
-        per_core_temps_c,
+    }
+}
+
+fn cpu_package_priority(label: &str) -> u8 {
+    let lc = label.to_ascii_lowercase();
+    if lc.contains("package id 0") || lc == "tdie" {
+        0
+    } else if lc.contains("package") || lc == "tctl" {
+        1
+    } else if lc.contains("tccd") || lc.contains("cpu") {
+        2
+    } else {
+        3
     }
 }
 
@@ -162,11 +172,6 @@ fn classify_temp_sensor(chip: &str, label: &str) -> &'static str {
     "other"
 }
 
-fn parse_core_index(label: &str) -> Option<usize> {
-    let rest = label.trim().strip_prefix("Core ")?;
-    rest.split_whitespace().next()?.parse::<usize>().ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,8 +216,6 @@ mod tests {
 
         let summary = sample_sensors_at(&dir);
         assert_eq!(summary.cpu_package_temp_c, Some(54.5));
-        assert_eq!(summary.per_core_temps_c.get(&0), Some(&51.0));
-        assert_eq!(summary.per_core_temps_c.get(&1), Some(&53.0));
         assert!(summary
             .readings
             .iter()
@@ -231,6 +234,5 @@ mod tests {
         let summary = sample_sensors_at(&dir);
         assert!(summary.readings.is_empty());
         assert!(summary.cpu_package_temp_c.is_none());
-        assert!(summary.per_core_temps_c.is_empty());
     }
 }

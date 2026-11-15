@@ -137,7 +137,6 @@
     <div class="card">
       <h2>Live System Monitoring</h2>
       <div class="row"><span class="label">CPU:</span><span id="m-cpu">—</span></div>
-      <div class="row"><span class="label">CPU Cores:</span><span id="m-cpu-cores">—</span></div>
       <div class="row"><span class="label">RAM:</span><span id="m-ram">—</span></div>
       <div class="row"><span class="label">Disk:</span><span id="m-disk">—</span></div>
       <div class="row"><span class="label">Network:</span><span id="m-net">—</span></div>
@@ -551,17 +550,7 @@
           var temp = (d.cpu.temperature_celsius !== null && d.cpu.temperature_celsius !== undefined)
             ? (d.cpu.temperature_celsius.toFixed(1) + " C")
             : "Unavailable";
-          setText("m-cpu", usage + " (" + d.cpu.logical_cores + " cores) | " + freq + " | " + temp);
-          if (d.cpu.per_core_frequency_ghz && d.cpu.per_core_frequency_ghz.length > 0) {
-            var cp = [];
-            for (var k = 0; k < d.cpu.per_core_frequency_ghz.length; k++) {
-              var fv = d.cpu.per_core_frequency_ghz[k];
-              cp.push("C" + k + ":" + (fv !== null && fv !== undefined ? fv.toFixed(2) + "G" : "N/A"));
-            }
-            setText("m-cpu-cores", cp.join(" "));
-          } else {
-            setText("m-cpu-cores", "Unavailable");
-          }
+          setText("m-cpu", usage + " | " + freq + " | " + temp);
         }
         if (d.memory) {
           setText("m-ram", formatBytes(d.memory.used_bytes) + " / " + formatBytes(d.memory.total_bytes) + " (" + d.memory.usage_percent.toFixed(1) + "%)");
