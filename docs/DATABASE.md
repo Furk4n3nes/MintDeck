@@ -404,49 +404,51 @@ Dangerous action confirmation must be enforced by backend security rules, not on
 
 ## 6.9 monitoring_history
 
-Stores historical monitoring values.
+Stores aggregated historical monitoring values (implemented in SQLite migration `v3` via `monitoring_history_repository.rs`).
 
 | Column | Type | Constraints |
 |---|---|---|
 | id | INTEGER | PRIMARY KEY AUTOINCREMENT |
 | metric_key | TEXT | NOT NULL |
-| metric_value | REAL | NOT NULL |
+| source | TEXT | NOT NULL DEFAULT '' |
+| avg_value | REAL | NULL |
+| min_value | REAL | NULL |
+| max_value | REAL | NULL |
+| sample_count | INTEGER | NOT NULL DEFAULT 0 |
+| error_count | INTEGER | NOT NULL DEFAULT 0 |
+| bucket_secs | INTEGER | NOT NULL DEFAULT 10, CHECK (bucket_secs IN (10, 60)) |
 | unit | TEXT | NULL |
-| source | TEXT | NULL |
+| status | TEXT | NOT NULL DEFAULT 'ok', CHECK (status IN ('ok', 'partial', 'error')) |
 | recorded_at | INTEGER | NOT NULL |
 
 Example metric keys:
 
-- cpu.usage
-- cpu.temperature
-- cpu.frequency
-- memory.used
-- memory.available
-- gpu.usage
-- gpu.temperature
-- gpu.vram_used
-- disk.read_speed
-- disk.write_speed
-- network.upload_speed
-- network.download_speed
+- `cpu.usage`, `cpu.frequency`, `cpu.temperature`
+- `memory.used`, `memory.total`, `memory.usage_percent`
+- `gpu.usage`, `gpu.temperature`, `gpu.vram_used`, `gpu.vram_total`
+- `disk.read_speed`, `disk.write_speed`
+- `network.download_speed`, `network.upload_speed`
 
-The source field identifies a hardware device or metric provider when necessary.
+The `source` field carries a stable hardware or interface identifier (`gpu:<pci_bus_id>`, `net:<if_name>`, `net:total`, `disk:total`, or `""` for system-wide CPU/RAM).
 
-High-cardinality process information should not be stored as an unrestricted stream of one-second historical records.
+Data quality and roll-up rules:
 
-Process information may be collected for the current dashboard view. Historical process persistence requires a separately defined sampling and retention strategy.
+- Recent 24 hours are stored as `10`-second (`bucket_secs = 10`) `AVG`/`MIN`/`MAX` buckets.
+- Records older than 24 hours up to 7 days are rolled up atomically and idempotently into `60`-second (`bucket_secs = 60`) buckets using `sample_count`-weighted `AVG`, `MIN`, and `MAX` inside a single SQLite transaction before deleting the processed `10`-second source rows.
+- `sample_count` counts only valid numeric samples; `error_count` counts genuine read errors (`ok` / `partial` / `error`). Unsupported or baseline-pending metrics do not generate `NULL` rows.
+- High-cardinality process information is not stored in `monitoring_history`.
 
 Indexes:
 
-- metric_key + recorded_at
-- recorded_at
+- `idx_monitoring_unique_bucket` (`UNIQUE(metric_key, source, bucket_secs, recorded_at)`)
+- `idx_monitoring_metric_source_time` (`(metric_key, source, recorded_at)`)
+- `idx_monitoring_recorded_at` (`(recorded_at)`)
 
 Retention:
 
-- 7 days.
-- Older records must be deleted automatically.
+- 7 days (`run_retention_cleanup` deletes expired rows in controlled `5,000`-row batches with cancellation checks and trailing `PRAGMA wal_checkpoint(PASSIVE)`).
 
-Graph queries must efficiently retrieve the most recent one hour of data.
+Graph queries must efficiently retrieve the most recent one hour of data and split >24h queries cleanly at the 24h boundary (`60s` for `< cutoff`, `10s` for `>= cutoff`).
 
 ## 6.10 action_logs
 
@@ -562,8 +564,11 @@ Prefer revocation or controlled archival when audit history must be preserved.
 Required indexes:
 
 ```sql
-CREATE INDEX idx_monitoring_metric_time
-ON monitoring_history(metric_key, recorded_at);
+CREATE UNIQUE INDEX idx_monitoring_unique_bucket
+ON monitoring_history(metric_key, source, bucket_secs, recorded_at);
+
+CREATE INDEX idx_monitoring_metric_source_time
+ON monitoring_history(metric_key, source, recorded_at);
 
 CREATE INDEX idx_monitoring_recorded_at
 ON monitoring_history(recorded_at);

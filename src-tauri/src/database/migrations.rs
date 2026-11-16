@@ -3,10 +3,10 @@ use tracing::info;
 
 use crate::error::{AppError, AppResult};
 
-/// Current SQLite schema version (`PRAGMA user_version`) for Phase 4.
+/// Current SQLite schema version (`PRAGMA user_version`) for Phase 6.1.
 ///
 /// Incremental migrations are appended without altering already-applied versions.
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 struct Migration {
     version: u32,
@@ -81,6 +81,37 @@ const MIGRATIONS: &[Migration] = &[
 
             CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at
                 ON audit_logs(created_at);
+        ",
+    },
+    Migration {
+        version: 3,
+        description: "create monitoring_history table and indexes",
+        sql: "
+            CREATE TABLE monitoring_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                metric_key TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT '',
+                avg_value REAL,
+                min_value REAL,
+                max_value REAL,
+                sample_count INTEGER NOT NULL DEFAULT 0,
+                error_count INTEGER NOT NULL DEFAULT 0,
+                bucket_secs INTEGER NOT NULL DEFAULT 10
+                    CHECK (bucket_secs IN (10, 60)),
+                unit TEXT,
+                status TEXT NOT NULL DEFAULT 'ok'
+                    CHECK (status IN ('ok', 'partial', 'error')),
+                recorded_at INTEGER NOT NULL
+            );
+
+            CREATE UNIQUE INDEX idx_monitoring_unique_bucket
+                ON monitoring_history(metric_key, source, bucket_secs, recorded_at);
+
+            CREATE INDEX idx_monitoring_metric_source_time
+                ON monitoring_history(metric_key, source, recorded_at);
+
+            CREATE INDEX idx_monitoring_recorded_at
+                ON monitoring_history(recorded_at);
         ",
     },
 ];
@@ -176,7 +207,7 @@ mod tests {
     }
 
     #[test]
-    fn runs_v1_and_v2_migrations_and_is_idempotent() {
+    fn runs_v1_to_v3_migrations_and_is_idempotent() {
         let dir = unique_temp_dir("idempotent");
         let db_path = dir.join(DATABASE_FILE_NAME);
         let (mut conn, _) = open_connection(&db_path).expect("open db");
@@ -200,10 +231,106 @@ mod tests {
              VALUES ('dev-1', 'Bad', 'admin', 'active', 1, 1, 1)",
             [],
         );
-        assert!(
-            admin_insert.is_err(),
-            "SQLite CHECK constraint must reject 'admin' role for remote devices"
-        );
+        assert!(admin_insert.is_err());
+
+        // Enforce CHECK constraints on monitoring_history (bucket_secs & status).
+        assert!(conn
+            .execute(
+                "INSERT INTO monitoring_history (metric_key, bucket_secs, status, recorded_at)
+                 VALUES ('cpu.usage', 15, 'ok', 1000)",
+                [],
+            )
+            .is_err());
+        assert!(conn
+            .execute(
+                "INSERT INTO monitoring_history (metric_key, bucket_secs, status, recorded_at)
+                 VALUES ('cpu.usage', 10, 'bogus', 1000)",
+                [],
+            )
+            .is_err());
+
+        drop(conn);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upgrades_from_v1_and_v2_preserving_existing_data() {
+        let dir = unique_temp_dir("upgrade-preserve");
+        let db_path = dir.join(DATABASE_FILE_NAME);
+        let (mut conn, _) = open_connection(&db_path).expect("open db");
+
+        // Apply v1 only and insert v1 data.
+        conn.execute_batch(MIGRATIONS[0].sql).expect("apply v1");
+        conn.pragma_update(None, "user_version", 1u32).expect("v1");
+        conn.execute(
+            "INSERT INTO app_settings (key, value, value_type, updated_at)
+             VALUES ('application_language', 'tr', 'string', 1000)",
+            [],
+        )
+        .expect("insert setting");
+
+        // Upgrade v1 -> v3.
+        let ver = run_migrations(&mut conn).expect("v1->v3");
+        assert_eq!(ver, 3);
+        let lang: String = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'application_language'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("setting preserved");
+        assert_eq!(lang, "tr");
+
+        // Also verify v2 -> v3 preserves devices.
+        let dir2 = unique_temp_dir("upgrade-v2");
+        let db2_path = dir2.join(DATABASE_FILE_NAME);
+        let (mut conn2, _) = open_connection(&db2_path).expect("open db2");
+        conn2.execute_batch(MIGRATIONS[0].sql).expect("v1");
+        conn2.execute_batch(MIGRATIONS[1].sql).expect("v2");
+        conn2.pragma_update(None, "user_version", 2u32).expect("v2");
+        conn2
+            .execute(
+                "INSERT INTO devices (id, device_name, permission_role, status, first_seen_at, last_seen_at, paired_at)
+                 VALUES ('dev-keep', 'Phone', 'viewer', 'active', 1, 2, 3)",
+                [],
+            )
+            .expect("insert dev");
+
+        let ver2 = run_migrations(&mut conn2).expect("v2->v3");
+        assert_eq!(ver2, 3);
+        let dev_name: String = conn2
+            .query_row(
+                "SELECT device_name FROM devices WHERE id = 'dev-keep'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("device preserved");
+        assert_eq!(dev_name, "Phone");
+
+        drop(conn);
+        drop(conn2);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn rejects_corrupted_preexisting_table_and_rolls_back_cleanly() {
+        let dir = unique_temp_dir("rollback-v3");
+        let db_path = dir.join(DATABASE_FILE_NAME);
+        let (mut conn, _) = open_connection(&db_path).expect("open db");
+
+        conn.execute_batch(MIGRATIONS[0].sql).expect("v1");
+        conn.execute_batch(MIGRATIONS[1].sql).expect("v2");
+        conn.pragma_update(None, "user_version", 2u32).expect("v2");
+
+        // Simulate a broken/incompatible pre-existing monitoring_history table.
+        conn.execute_batch("CREATE TABLE monitoring_history (id INTEGER PRIMARY KEY);")
+            .expect("corrupt table");
+
+        let err = run_migrations(&mut conn);
+        assert!(matches!(err, Err(AppError::Migration(_))));
+        // Version MUST remain 2 (rolled back, not silently accepted).
+        assert_eq!(get_schema_version(&conn).expect("still v2"), 2);
 
         drop(conn);
         let _ = fs::remove_dir_all(&dir);
