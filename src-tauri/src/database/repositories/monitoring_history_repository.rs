@@ -454,6 +454,14 @@ pub fn run_retention_cleanup<F>(
 where
     F: Fn() -> bool,
 {
+    if batch_limit == 0 {
+        return Ok(RetentionReport {
+            rows_deleted: 0,
+            batches_executed: 0,
+            cancelled: false,
+        });
+    }
+
     let mut rows_deleted = 0usize;
     let mut batches_executed = 0usize;
     let mut cancelled = false;
@@ -539,11 +547,80 @@ pub fn query_bucket_range(
     Ok(out)
 }
 
+/// Queries `bucket_secs = 10` rows in `[from_ms, to_ms]` (or `[from_ms, to_ms)`
+/// when `to_inclusive == false`) **only** for minutes where no `bucket_secs = 60`
+/// summary exists for the same `(metric_key, source)`.
+fn query_unrolled_10s_range(
+    conn: &Connection,
+    metric_key: &str,
+    source: &str,
+    from_ms: i64,
+    to_ms: i64,
+    to_inclusive: bool,
+) -> AppResult<Vec<HistoryPoint>> {
+    let sql = if to_inclusive {
+        "SELECT metric_key, source, avg_value, min_value, max_value,
+                sample_count, error_count, bucket_secs, unit, status, recorded_at
+         FROM monitoring_history
+         WHERE metric_key = ?1
+           AND source = ?2
+           AND bucket_secs = 10
+           AND recorded_at >= ?3
+           AND recorded_at <= ?4
+           AND NOT EXISTS (
+               SELECT 1 FROM monitoring_history AS h60
+               WHERE h60.metric_key = monitoring_history.metric_key
+                 AND h60.source = monitoring_history.source
+                 AND h60.bucket_secs = 60
+                 AND h60.recorded_at = (monitoring_history.recorded_at / 60000) * 60000
+           )
+         ORDER BY recorded_at ASC"
+    } else {
+        "SELECT metric_key, source, avg_value, min_value, max_value,
+                sample_count, error_count, bucket_secs, unit, status, recorded_at
+         FROM monitoring_history
+         WHERE metric_key = ?1
+           AND source = ?2
+           AND bucket_secs = 10
+           AND recorded_at >= ?3
+           AND recorded_at < ?4
+           AND NOT EXISTS (
+               SELECT 1 FROM monitoring_history AS h60
+               WHERE h60.metric_key = monitoring_history.metric_key
+                 AND h60.source = monitoring_history.source
+                 AND h60.bucket_secs = 60
+                 AND h60.recorded_at = (monitoring_history.recorded_at / 60000) * 60000
+           )
+         ORDER BY recorded_at ASC"
+    };
+
+    let mut stmt = conn.prepare(sql).map_err(|err| {
+        AppError::Database(format!("failed to prepare unrolled 10s query: {err}"))
+    })?;
+
+    let rows = stmt
+        .query_map(
+            params![metric_key, source, from_ms, to_ms],
+            decode_history_point,
+        )
+        .map_err(|err| AppError::Database(format!("unrolled 10s query failed: {err}")))?;
+
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item.map_err(|err| AppError::Database(format!("history row decode: {err}")))?);
+    }
+    Ok(out)
+}
+
 /// Queries `[from_ms, to_ms]` seamlessly across the 24-hour boundary:
-/// - `[from_ms, min(to_ms, cutoff_24h_ms))` from `bucket_secs = 60`
-/// - `[max(from_ms, cutoff_24h_ms), to_ms]` from `bucket_secs = 10`
+/// - `[from_ms, min(to_ms, cutoff_24h_ms))`: uses `bucket_secs = 60` summaries
+///   for rolled-up minutes, and falls back per-`(metric_key, source, minute)` to
+///   `bucket_secs = 10` for minutes not yet rolled up (never returning both).
+/// - `[max(from_ms, cutoff_24h_ms), to_ms]`: uses `bucket_secs = 10` records.
 ///
-/// Guarantees zero overlap or duplicate timestamps at `cutoff_24h_ms`.
+/// Guarantees chronological ordering (`recorded_at ASC`), per-source
+/// independence, zero overlap at `cutoff_24h_ms`, and zero data gaps during
+/// delayed roll-up.
 pub fn query_split_history(
     conn: &Connection,
     metric_key: &str,
@@ -556,17 +633,31 @@ pub fn query_split_history(
         return Ok(Vec::new());
     }
 
+    let aligned_cutoff = cutoff_24h_ms.div_euclid(60_000) * 60_000;
     let mut out = Vec::new();
 
-    if from_ms < cutoff_24h_ms {
-        let older_to = to_ms.min(cutoff_24h_ms);
-        let inclusive = to_ms < cutoff_24h_ms;
-        let older = query_bucket_range(conn, metric_key, source, 60, from_ms, older_to, inclusive)?;
-        out.extend(older);
+    if from_ms < aligned_cutoff {
+        let older_to = to_ms.min(aligned_cutoff);
+        let inclusive = to_ms < aligned_cutoff;
+
+        let mut older_60 =
+            query_bucket_range(conn, metric_key, source, 60, from_ms, older_to, inclusive)?;
+        let unrolled_10 =
+            query_unrolled_10s_range(conn, metric_key, source, from_ms, older_to, inclusive)?;
+
+        if unrolled_10.is_empty() {
+            out.extend(older_60);
+        } else if older_60.is_empty() {
+            out.extend(unrolled_10);
+        } else {
+            older_60.extend(unrolled_10);
+            older_60.sort_by_key(|p| p.recorded_at);
+            out.extend(older_60);
+        }
     }
 
-    if to_ms >= cutoff_24h_ms {
-        let recent_from = from_ms.max(cutoff_24h_ms);
+    if to_ms >= aligned_cutoff {
+        let recent_from = from_ms.max(aligned_cutoff);
         let recent = query_bucket_range(conn, metric_key, source, 10, recent_from, to_ms, true)?;
         out.extend(recent);
     }
@@ -917,6 +1008,190 @@ mod tests {
         assert_eq!(sources.len(), 2);
         assert_eq!(sources[0].source, "gpu:0000:00:02.0");
         assert_eq!(sources[1].source, "gpu:0000:01:00.0");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn split_query_handles_delayed_rollup_per_source_and_empty_ranges() {
+        let dir = unique_temp_dir("split-delayed");
+        let db = Database::initialize_at(dir.join(DATABASE_FILE_NAME)).expect("init db");
+
+        let cutoff = 600_000; // 10 minutes mark (aligned to 60_000)
+                              // Minute [480_000..540_000):
+                              // - gpu:A is rolled up (has 60s row at 480_000 AND stale 10s row at 480_000 -> must NOT return 10s duplicate)
+                              // - gpu:B is NOT yet rolled up (only 10s rows at 480_000 and 490_000 -> MUST return 10s rows)
+                              // Minute [540_000..600_000):
+                              // - gpu:A is NOT yet rolled up (10s row at 540_000 -> MUST return 10s row)
+                              // Cutoff [600_000..]:
+                              // - gpu:A has 10s row at 600_000
+        let rows = vec![
+            HistoryRecordInput {
+                bucket_secs: 60,
+                ..ok_row("gpu.usage", "gpu:A", 11.0, 480_000)
+            },
+            ok_row("gpu.usage", "gpu:A", 99.0, 480_000), // must be excluded because 60s exists for minute 480_000
+            ok_row("gpu.usage", "gpu:A", 22.0, 540_000), // unrolled older minute -> included
+            ok_row("gpu.usage", "gpu:A", 33.0, 600_000), // >= cutoff -> included
+            ok_row("gpu.usage", "gpu:B", 44.0, 480_000), // gpu:B unrolled -> included despite gpu:A being rolled up
+            ok_row("gpu.usage", "gpu:B", 55.0, 490_000),
+        ];
+        db.with_connection(|c| upsert_batch(c, &rows)).unwrap();
+
+        let res_a = db
+            .with_connection(|c| {
+                query_split_history(c, "gpu.usage", "gpu:A", 480_000, 610_000, cutoff)
+            })
+            .unwrap();
+        assert_eq!(res_a.len(), 3);
+        assert_eq!(res_a[0].bucket_secs, 60);
+        assert_eq!(res_a[0].avg_value, Some(11.0));
+        assert_eq!(res_a[1].bucket_secs, 10);
+        assert_eq!(res_a[1].recorded_at, 540_000);
+        assert_eq!(res_a[2].recorded_at, 600_000);
+
+        let res_b = db
+            .with_connection(|c| {
+                query_split_history(c, "gpu.usage", "gpu:B", 480_000, 610_000, cutoff)
+            })
+            .unwrap();
+        assert_eq!(res_b.len(), 2);
+        assert_eq!(res_b[0].recorded_at, 480_000);
+        assert_eq!(res_b[1].recorded_at, 490_000);
+
+        // Empty range (from > to and no-data window) returns empty cleanly.
+        let empty1 = db
+            .with_connection(|c| {
+                query_split_history(c, "gpu.usage", "gpu:A", 700_000, 600_000, cutoff)
+            })
+            .unwrap();
+        assert!(empty1.is_empty());
+        let empty2 = db
+            .with_connection(|c| {
+                query_split_history(c, "gpu.usage", "gpu:A", 1_000_000, 1_100_000, cutoff)
+            })
+            .unwrap();
+        assert!(empty2.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollup_failure_rolls_back_and_preserves_10s_source_rows() {
+        let dir = unique_temp_dir("rollup-rollback");
+        let db = Database::initialize_at(dir.join(DATABASE_FILE_NAME)).expect("init db");
+
+        db.with_connection(|c| {
+            upsert_batch(
+                c,
+                &[
+                    ok_row("cpu.usage", "", 20.0, 60_000),
+                    ok_row("cpu.usage", "", 30.0, 70_000),
+                ],
+            )
+        })
+        .unwrap();
+
+        // Install trigger that aborts any 60s insert during roll-up.
+        db.with_connection(|c| {
+            c.execute_batch(
+                "CREATE TRIGGER fail_rollup_60s
+                 BEFORE INSERT ON monitoring_history
+                 WHEN NEW.bucket_secs = 60
+                 BEGIN
+                     SELECT RAISE(ABORT, 'simulated_rollup_failure');
+                 END;",
+            )
+            .map_err(|e| AppError::Database(e.to_string()))
+        })
+        .unwrap();
+
+        let err = db.with_connection(|c| rollup_10s_to_60s(c, 120_000));
+        assert!(err.is_err());
+
+        // Source 10s rows MUST still exist and zero 60s rows may exist.
+        let remaining_10 = db
+            .with_connection(|c| query_bucket_range(c, "cpu.usage", "", 10, 0, 200_000, true))
+            .unwrap();
+        assert_eq!(remaining_10.len(), 2);
+        let created_60 = db
+            .with_connection(|c| query_bucket_range(c, "cpu.usage", "", 60, 0, 200_000, true))
+            .unwrap();
+        assert!(created_60.is_empty());
+
+        // Drop trigger and retry -> roll-up succeeds cleanly.
+        db.with_connection(|c| {
+            c.execute_batch("DROP TRIGGER fail_rollup_60s;")
+                .map_err(|e| AppError::Database(e.to_string()))
+        })
+        .unwrap();
+
+        let ok_rep = db
+            .with_connection(|c| rollup_10s_to_60s(c, 120_000))
+            .unwrap();
+        assert_eq!(ok_rep.buckets_upserted, 1);
+        assert_eq!(ok_rep.source_rows_deleted, 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retention_zero_batch_limit_and_5000_row_multi_batch_boundary() {
+        let dir = unique_temp_dir("retention-5000");
+        let db = Database::initialize_at(dir.join(DATABASE_FILE_NAME)).expect("init db");
+
+        // 1. batch_limit == 0 must return immediately without infinite loop.
+        let zero_rep = db
+            .with_connection(|c| run_retention_cleanup(c, 100_000, 0, || false))
+            .unwrap();
+        assert_eq!(
+            zero_rep,
+            RetentionReport {
+                rows_deleted: 0,
+                batches_executed: 0,
+                cancelled: false,
+            }
+        );
+
+        // 2. Insert 5,250 expired rows + 50 non-expired rows.
+        let cutoff = 60_000_000;
+        let mut rows = Vec::with_capacity(5_300);
+        for i in 0..5_250 {
+            rows.push(ok_row("cpu.usage", "", 15.0, (i as i64 + 1) * 10_000));
+        }
+        for i in 0..50 {
+            rows.push(ok_row("cpu.usage", "", 25.0, cutoff + (i as i64) * 10_000));
+        }
+        db.with_connection(|c| upsert_batch(c, &rows)).unwrap();
+
+        // Cancel after 1st 5,000-row batch -> 5,000 deleted, 250 expired + 50 fresh remain.
+        let batch_calls = AtomicUsize::new(0);
+        let partial_rep = db
+            .with_connection(|c| {
+                run_retention_cleanup(c, cutoff, RETENTION_BATCH_SIZE, || {
+                    batch_calls.fetch_add(1, Ordering::SeqCst) >= 1
+                })
+            })
+            .unwrap();
+        assert!(partial_rep.cancelled);
+        assert_eq!(partial_rep.rows_deleted, RETENTION_BATCH_SIZE);
+        assert_eq!(partial_rep.batches_executed, 1);
+
+        // Finish remaining 250 expired rows without cancellation.
+        let final_rep = db
+            .with_connection(|c| run_retention_cleanup(c, cutoff, RETENTION_BATCH_SIZE, || false))
+            .unwrap();
+        assert!(!final_rep.cancelled);
+        assert_eq!(final_rep.rows_deleted, 250);
+        assert_eq!(final_rep.batches_executed, 1);
+
+        let kept = db
+            .with_connection(|c| {
+                query_bucket_range(c, "cpu.usage", "", 10, 0, cutoff + 1_000_000, true)
+            })
+            .unwrap();
+        assert_eq!(kept.len(), 50);
+        assert_eq!(kept[0].recorded_at, cutoff);
 
         let _ = fs::remove_dir_all(&dir);
     }
