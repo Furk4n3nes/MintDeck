@@ -225,3 +225,111 @@ async fn central_collector_broadcasts_filtered_categories_to_viewer_and_controll
     manager.stop().await;
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn ws_monitoring_update_sends_only_changed_categories() {
+    let dir = unique_temp_dir("monitoring-delta");
+    let db_path = dir.join(DATABASE_FILE_NAME);
+    let db = Arc::new(Database::initialize_at(db_path.clone()).expect("init db"));
+    let pepper = HostPepper::load_or_create_at(&pepper_path_for_db(&db_path)).expect("pepper");
+    let pairing = Arc::new(DevicePairingService::new(Arc::clone(&db), pepper).expect("pairing"));
+    let monitoring = Arc::new(MonitoringService::new());
+
+    // Start disabled first to verify `monitoring_enabled = false` does not run collector.
+    let token = CancellationToken::new();
+    assert!(
+        !monitoring
+            .start_if_enabled(false, Duration::from_millis(80), token.clone())
+            .await
+    );
+    assert!(!monitoring.is_running());
+
+    // Now start enabled so ticks run.
+    assert!(
+        monitoring
+            .start_if_enabled(true, Duration::from_millis(100), token.clone())
+            .await
+    );
+
+    let req = pairing
+        .create_pairing_request("dev_delta_v1", "Viewer", "secret_delta_0123456789", "test")
+        .expect("req");
+    pairing
+        .approve_pairing(&req.request_id, RemoteRole::Viewer)
+        .expect("approve");
+    let v_token = pairing
+        .claim_pairing(&req.request_id, "secret_delta_0123456789")
+        .expect("claim")
+        .token;
+
+    let manager = ServerManager::with_services(
+        0,
+        "lo-test".to_string(),
+        ServerLimits::default(),
+        Some(Arc::clone(&pairing)),
+        Some(Arc::clone(&monitoring)),
+    );
+    let snap = manager
+        .start_on_address(Ipv4Addr::LOCALHOST, 0, "lo-test", "lo-test")
+        .await
+        .expect("start server");
+    let port = snap.configured_port;
+
+    let mut ws = connect_ws(port).await;
+    ws.send(WsMessage::Text(
+        format!(r#"{{"type":"auth","token":"{v_token}","device_id":"dev_delta_v1"}}"#).into(),
+    ))
+    .await
+    .expect("auth");
+    let _ = ws.next().await.expect("auth.ok").expect("ok");
+
+    // Wait for first live tick so baseline and live collector_running settle, then subscribe
+    // to categories including `processes` (which only refreshes every 2 ticks).
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    ws.send(WsMessage::Text(
+        r#"{"type":"monitoring.subscribe","categories":["cpu","memory","processes"]}"#.into(),
+    ))
+    .await
+    .expect("sub");
+    let _ = ws.next().await; // subscription ack
+    let snap_txt = ws
+        .next()
+        .await
+        .expect("snap")
+        .expect("ok")
+        .into_text()
+        .expect("txt");
+    let snap_json: Value = serde_json::from_str(&snap_txt).expect("json");
+    assert_eq!(snap_json["type"], "monitoring.snapshot");
+    assert!(snap_json["data"]["cpu"].is_object());
+    assert!(snap_json["data"]["memory"].is_object());
+    assert!(snap_json["data"]["processes"].is_array());
+
+    // On odd ticks `processes` is cached and unchanged, so at least one of the next few
+    // `monitoring.update` frames must omit `processes` (and only include changed fields).
+    let mut saw_omitted_processes = false;
+    for _ in 0..6 {
+        let frame = tokio::time::timeout(Duration::from_secs(2), ws.next())
+            .await
+            .expect("frame timeout")
+            .expect("frame")
+            .expect("ok")
+            .into_text()
+            .expect("txt");
+        let parsed: Value = serde_json::from_str(&frame).expect("json");
+        assert_eq!(parsed["type"], "monitoring.update");
+        if parsed["data"].get("processes").is_none() {
+            saw_omitted_processes = true;
+            break;
+        }
+    }
+    assert!(
+        saw_omitted_processes,
+        "expected at least one monitoring.update frame to omit unchanged `processes`"
+    );
+
+    token.cancel();
+    monitoring.wait_stopped().await;
+    manager.stop().await;
+    let _ = fs::remove_dir_all(&dir);
+}

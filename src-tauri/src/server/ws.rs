@@ -129,16 +129,33 @@ pub async fn ws_handler(
         .on_upgrade(move |socket| handle_ws_connection(socket, state))
 }
 
+struct WsSessionState {
+    revoke_token: CancellationToken,
+    authed: Option<AuthenticatedDevice>,
+    subscribed_categories: Vec<MonitoringCategory>,
+    monitoring_rx: Option<broadcast::Receiver<Arc<MonitoringSnapshot>>>,
+    last_sent_monitoring: Option<FilteredMonitoringPayload>,
+}
+
+impl WsSessionState {
+    fn new() -> Self {
+        Self {
+            revoke_token: CancellationToken::new(),
+            authed: None,
+            subscribed_categories: Vec::new(),
+            monitoring_rx: None,
+            last_sent_monitoring: None,
+        }
+    }
+}
+
 async fn handle_ws_connection(mut socket: WebSocket, state: Arc<HttpServerState>) {
     info!("WebSocket client connected");
     let idle_duration = state.ws_idle_timeout;
     let idle_sleep = tokio::time::sleep(idle_duration);
     tokio::pin!(idle_sleep);
 
-    let session_revoke_token = CancellationToken::new();
-    let mut authed: Option<AuthenticatedDevice> = None;
-    let mut subscribed_categories: Vec<MonitoringCategory> = Vec::new();
-    let mut monitoring_rx: Option<broadcast::Receiver<Arc<MonitoringSnapshot>>> = None;
+    let mut session = WsSessionState::new();
 
     loop {
         tokio::select! {
@@ -152,7 +169,7 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<HttpServerState>
                     .await;
                 break;
             }
-            _ = session_revoke_token.cancelled() => {
+            _ = session.revoke_token.cancelled() => {
                 info!("Closing WebSocket connection immediately due to device revocation");
                 let _ = socket
                     .send(Message::Close(Some(CloseFrame {
@@ -175,16 +192,23 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<HttpServerState>
                     .await;
                 break;
             }
-            broadcast_res = recv_monitoring(&mut monitoring_rx), if monitoring_rx.is_some() && !subscribed_categories.is_empty() && authed.is_some() => {
+            broadcast_res = recv_monitoring(&mut session.monitoring_rx), if session.monitoring_rx.is_some() && !session.subscribed_categories.is_empty() && session.authed.is_some() => {
                 match broadcast_res {
                     Ok(snapshot) => {
-                        let filtered = snapshot.filter_categories(&subscribed_categories);
-                        if let Ok(payload) = serde_json::to_string(&MonitoringDataFrame {
-                            msg_type: "monitoring.update",
-                            data: filtered,
-                        }) {
-                            if socket.send(Message::Text(payload.into())).await.is_err() {
-                                break;
+                        let current = snapshot.filter_categories(&session.subscribed_categories);
+                        let delta = match &session.last_sent_monitoring {
+                            Some(prev) => current.diff_from(prev),
+                            None => Some(current.clone()),
+                        };
+                        if let Some(changed) = delta {
+                            if let Ok(payload) = serde_json::to_string(&MonitoringDataFrame {
+                                msg_type: "monitoring.update",
+                                data: changed,
+                            }) {
+                                if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    break;
+                                }
+                                session.last_sent_monitoring = Some(current);
                             }
                         }
                     }
@@ -192,7 +216,7 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<HttpServerState>
                         debug!(skipped, "Slow WS client lagged behind monitoring broadcast; continuing");
                     }
                     Err(broadcast::error::RecvError::Closed) => {
-                        monitoring_rx = None;
+                        session.monitoring_rx = None;
                     }
                 }
             }
@@ -200,17 +224,7 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<HttpServerState>
                 match maybe_msg {
                     Some(Ok(msg)) => {
                         idle_sleep.as_mut().reset(Instant::now() + idle_duration);
-                        if !handle_incoming_message(
-                            &mut socket,
-                            msg,
-                            &state,
-                            &mut authed,
-                            &session_revoke_token,
-                            &mut subscribed_categories,
-                            &mut monitoring_rx,
-                        )
-                        .await
-                        {
+                        if !handle_incoming_message(&mut socket, msg, &state, &mut session).await {
                             break;
                         }
                     }
@@ -227,8 +241,8 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<HttpServerState>
         }
     }
 
-    if let (Some(dev), Some(pairing)) = (authed.as_ref(), state.pairing.as_ref()) {
-        pairing.unregister_ws_session(&dev.device_id, &session_revoke_token);
+    if let (Some(dev), Some(pairing)) = (session.authed.as_ref(), state.pairing.as_ref()) {
+        pairing.unregister_ws_session(&dev.device_id, &session.revoke_token);
         state.notify_pairing_changed();
     }
 
@@ -248,10 +262,7 @@ async fn handle_incoming_message(
     socket: &mut WebSocket,
     msg: Message,
     state: &HttpServerState,
-    authed: &mut Option<AuthenticatedDevice>,
-    session_revoke_token: &CancellationToken,
-    subscribed_categories: &mut Vec<MonitoringCategory>,
-    monitoring_rx: &mut Option<broadcast::Receiver<Arc<MonitoringSnapshot>>>,
+    session: &mut WsSessionState,
 ) -> bool {
     match msg {
         Message::Text(text) => {
@@ -298,12 +309,12 @@ async fn handle_incoming_message(
                     };
                     match pairing.authenticate_token(token, env.device_id.as_deref()) {
                         Ok(dev) => {
-                            if let Some(prev) = authed.as_ref() {
+                            if let Some(prev) = session.authed.as_ref() {
                                 pairing
-                                    .unregister_ws_session(&prev.device_id, session_revoke_token);
+                                    .unregister_ws_session(&prev.device_id, &session.revoke_token);
                             }
                             pairing
-                                .register_ws_session(&dev.device_id, session_revoke_token.clone());
+                                .register_ws_session(&dev.device_id, session.revoke_token.clone());
                             let resp = AuthOkMessage {
                                 msg_type: "auth.ok",
                                 device_id: &dev.device_id,
@@ -314,7 +325,7 @@ async fn handle_incoming_message(
                             } else {
                                 false
                             };
-                            *authed = Some(dev);
+                            session.authed = Some(dev);
                             state.notify_pairing_changed();
                             ok
                         }
@@ -336,7 +347,7 @@ async fn handle_incoming_message(
                     }
                 }
                 "monitoring.subscribe" => {
-                    if authed.is_none() {
+                    if session.authed.is_none() {
                         return send_ws_error(
                             socket,
                             "UNAUTHORIZED",
@@ -383,9 +394,9 @@ async fn handle_incoming_message(
                         None => MonitoringCategory::ALL.to_vec(),
                     };
 
-                    *subscribed_categories = parsed_cats.clone();
-                    if monitoring_rx.is_none() {
-                        *monitoring_rx = Some(monitoring.subscribe());
+                    session.subscribed_categories = parsed_cats.clone();
+                    if session.monitoring_rx.is_none() {
+                        session.monitoring_rx = Some(monitoring.subscribe());
                     }
 
                     if let Ok(ack) = serde_json::to_string(&MonitoringSubscriptionAck {
@@ -402,18 +413,22 @@ async fn handle_incoming_message(
                         let filtered = snap.filter_categories(&parsed_cats);
                         if let Ok(frame) = serde_json::to_string(&MonitoringDataFrame {
                             msg_type: "monitoring.snapshot",
-                            data: filtered,
+                            data: filtered.clone(),
                         }) {
                             if socket.send(Message::Text(frame.into())).await.is_err() {
                                 return false;
                             }
+                            session.last_sent_monitoring = Some(filtered);
                         }
+                    } else {
+                        session.last_sent_monitoring = None;
                     }
                     true
                 }
                 "monitoring.unsubscribe" => {
-                    subscribed_categories.clear();
-                    *monitoring_rx = None;
+                    session.subscribed_categories.clear();
+                    session.monitoring_rx = None;
+                    session.last_sent_monitoring = None;
                     if let Ok(ack) = serde_json::to_string(&MonitoringSubscriptionAck {
                         msg_type: "monitoring.subscription",
                         categories: Vec::new(),
@@ -423,7 +438,7 @@ async fn handle_incoming_message(
                     true
                 }
                 _ => {
-                    if authed.is_none() {
+                    if session.authed.is_none() {
                         return send_ws_error(
                             socket,
                             "UNAUTHORIZED",

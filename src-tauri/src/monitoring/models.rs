@@ -207,3 +207,120 @@ impl MonitoringSnapshot {
         }
     }
 }
+
+impl FilteredMonitoringPayload {
+    /// Returns a delta payload containing only the subscribed categories whose
+    /// values changed compared to `prev`, or `None` if nothing changed.
+    pub fn diff_from(&self, prev: &Self) -> Option<Self> {
+        let cpu = if self.cpu != prev.cpu {
+            self.cpu.clone()
+        } else {
+            None
+        };
+        let memory = if self.memory != prev.memory {
+            self.memory.clone()
+        } else {
+            None
+        };
+        let disk = if self.disk != prev.disk {
+            self.disk.clone()
+        } else {
+            None
+        };
+        let network = if self.network != prev.network {
+            self.network.clone()
+        } else {
+            None
+        };
+        let processes = if self.processes != prev.processes {
+            self.processes.clone()
+        } else {
+            None
+        };
+        let gpus = if self.gpus != prev.gpus {
+            self.gpus.clone()
+        } else {
+            None
+        };
+        let sensors = if self.sensors != prev.sensors {
+            self.sensors.clone()
+        } else {
+            None
+        };
+
+        let any_changed = self.collector_running != prev.collector_running
+            || cpu.is_some()
+            || memory.is_some()
+            || disk.is_some()
+            || network.is_some()
+            || processes.is_some()
+            || gpus.is_some()
+            || sensors.is_some();
+
+        if !any_changed {
+            return None;
+        }
+
+        Some(Self {
+            timestamp_ms: self.timestamp_ms,
+            collector_running: self.collector_running,
+            cpu,
+            memory,
+            disk,
+            network,
+            processes,
+            gpus,
+            sensors,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_payload(ts: i64, cpu_usage: f32, used_mem: u64) -> FilteredMonitoringPayload {
+        FilteredMonitoringPayload {
+            timestamp_ms: ts,
+            collector_running: true,
+            cpu: Some(CpuMetrics {
+                vendor: Some("Test".to_string()),
+                model: Some("CPU".to_string()),
+                total_usage_percent: Some(cpu_usage),
+                logical_cores: 4,
+                frequency_ghz: Some(2.5),
+                temperature_celsius: Some(50.0),
+            }),
+            memory: Some(MemoryMetrics {
+                total_bytes: 16_000,
+                used_bytes: used_mem,
+                available_bytes: 16_000 - used_mem,
+                usage_percent: (used_mem as f32 / 16_000.0) * 100.0,
+                swap_total_bytes: 0,
+                swap_used_bytes: 0,
+            }),
+            disk: None,
+            network: None,
+            processes: None,
+            gpus: None,
+            sensors: None,
+        }
+    }
+
+    #[test]
+    fn diff_from_returns_none_when_identical_except_timestamp() {
+        let prev = sample_payload(1_000, 20.0, 4_000);
+        let curr = sample_payload(2_000, 20.0, 4_000);
+        assert!(curr.diff_from(&prev).is_none());
+    }
+
+    #[test]
+    fn diff_from_includes_only_changed_categories() {
+        let prev = sample_payload(1_000, 20.0, 4_000);
+        let curr = sample_payload(2_000, 35.0, 4_000);
+        let delta = curr.diff_from(&prev).expect("cpu changed");
+        assert!(delta.cpu.is_some());
+        assert!(delta.memory.is_none());
+        assert_eq!(delta.timestamp_ms, 2_000);
+    }
+}

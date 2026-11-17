@@ -134,10 +134,25 @@ pub fn run() -> AppResult<()> {
 fn spawn_monitoring_startup(app_handle: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let state = app_handle.state::<AppState>();
+        let cfg = match state.settings() {
+            Ok(c) => c,
+            Err(err) => {
+                error!(
+                    error = %err,
+                    "Cannot start central monitoring collector: failed to load settings"
+                );
+                return;
+            }
+        };
+
         let monitoring = state.monitoring();
         let shutdown_token = state.background_shutdown();
         monitoring
-            .start(crate::monitoring::DEFAULT_SAMPLE_INTERVAL, shutdown_token)
+            .start_if_enabled(
+                cfg.monitoring_enabled,
+                crate::monitoring::DEFAULT_SAMPLE_INTERVAL,
+                shutdown_token,
+            )
             .await;
     });
 }

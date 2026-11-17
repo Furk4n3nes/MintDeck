@@ -129,6 +129,21 @@ impl MonitoringService {
         }
     }
 
+    /// Starts the single background sampling loop only if `enabled` is true.
+    pub async fn start_if_enabled(
+        &self,
+        enabled: bool,
+        interval: Duration,
+        shutdown_token: CancellationToken,
+    ) -> bool {
+        if !enabled {
+            info!("Central system monitoring collector is disabled by monitoring_enabled setting");
+            return false;
+        }
+        self.start(interval, shutdown_token).await;
+        true
+    }
+
     /// Starts the single background sampling loop (idempotent).
     pub async fn start(&self, interval: Duration, shutdown_token: CancellationToken) {
         if self.running.swap(true, Ordering::AcqRel) {
@@ -247,5 +262,37 @@ fn empty_snapshot() -> MonitoringSnapshot {
         processes: Vec::new(),
         gpus: Vec::new(),
         sensors: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn start_if_enabled_respects_false_setting_and_stays_stopped() {
+        let svc = MonitoringService::new();
+        let token = CancellationToken::new();
+
+        let started = svc
+            .start_if_enabled(false, Duration::from_millis(50), token.clone())
+            .await;
+        assert!(!started);
+        assert!(!svc.is_running());
+        assert!(!svc.latest_snapshot().collector_running);
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(svc.sample_count(), 1);
+        assert!(!svc.is_running());
+
+        let started_true = svc
+            .start_if_enabled(true, Duration::from_millis(50), token.clone())
+            .await;
+        assert!(started_true);
+        assert!(svc.is_running());
+
+        token.cancel();
+        svc.wait_stopped().await;
+        assert!(!svc.is_running());
     }
 }
