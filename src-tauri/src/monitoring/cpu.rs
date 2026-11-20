@@ -4,7 +4,13 @@
 use std::fs;
 use std::path::Path;
 
-use crate::monitoring::models::CpuMetrics;
+use crate::monitoring::models::{CpuMetrics, HistoryMetricSample, SampleQuality};
+use crate::monitoring::sensors::SensorSummary;
+
+pub struct CpuSampleResult {
+    pub metrics: CpuMetrics,
+    pub history_samples: Vec<HistoryMetricSample>,
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 struct CpuTimes {
@@ -33,6 +39,16 @@ impl CpuCollector {
         )
     }
 
+    /// Samples host CPU metrics along with `SampleQuality` metadata for history.
+    pub fn sample_with_quality(&mut self, sensor_summary: &SensorSummary) -> CpuSampleResult {
+        self.sample_from_paths_with_quality(
+            Path::new("/proc/stat"),
+            Path::new("/sys/devices/system/cpu"),
+            Path::new("/proc/cpuinfo"),
+            sensor_summary,
+        )
+    }
+
     /// Testable sampler reading from explicit paths (supports mock sysfs/proc).
     pub fn sample_from_paths(
         &mut self,
@@ -41,10 +57,40 @@ impl CpuCollector {
         proc_cpuinfo_path: &Path,
         cpu_temp_c: Option<f32>,
     ) -> CpuMetrics {
+        let summary = SensorSummary {
+            readings: Vec::new(),
+            cpu_package_temp_c: cpu_temp_c,
+            hwmon_available: cpu_temp_c.is_some(),
+            hwmon_read_error: false,
+        };
+        self.sample_from_paths_with_quality(
+            proc_stat_path,
+            cpu_sys_root,
+            proc_cpuinfo_path,
+            &summary,
+        )
+        .metrics
+    }
+
+    /// Testable sampler returning both `CpuMetrics` and `HistoryMetricSample`s.
+    pub fn sample_from_paths_with_quality(
+        &mut self,
+        proc_stat_path: &Path,
+        cpu_sys_root: &Path,
+        proc_cpuinfo_path: &Path,
+        sensor_summary: &SensorSummary,
+    ) -> CpuSampleResult {
+        let cpu_temp_c = sensor_summary.cpu_package_temp_c;
         let (vendor, model) = self.load_identity(proc_cpuinfo_path);
 
+        let temp_quality = match cpu_temp_c {
+            Some(t) => SampleQuality::from_finite(t as f64),
+            None if sensor_summary.hwmon_read_error => SampleQuality::ReadError,
+            None => SampleQuality::Unsupported,
+        };
+
         let Ok(content) = fs::read_to_string(proc_stat_path) else {
-            return CpuMetrics {
+            let metrics = CpuMetrics {
                 vendor,
                 model,
                 total_usage_percent: None,
@@ -52,27 +98,82 @@ impl CpuCollector {
                 frequency_ghz: None,
                 temperature_celsius: cpu_temp_c,
             };
+            return CpuSampleResult {
+                metrics,
+                history_samples: vec![
+                    HistoryMetricSample {
+                        metric_key: "cpu.usage",
+                        source: String::new(),
+                        unit: "%",
+                        quality: SampleQuality::ReadError,
+                    },
+                    HistoryMetricSample {
+                        metric_key: "cpu.frequency",
+                        source: String::new(),
+                        unit: "GHz",
+                        quality: SampleQuality::ReadError,
+                    },
+                    HistoryMetricSample {
+                        metric_key: "cpu.temperature",
+                        source: String::new(),
+                        unit: "°C",
+                        quality: temp_quality,
+                    },
+                ],
+            };
         };
 
         let (curr_total, logical_cores) = parse_proc_stat_summary(&content);
 
-        let total_usage_percent = match (self.prev_total, curr_total) {
-            (Some(prev), Some(curr)) => compute_usage_percent(prev, curr),
-            _ => None,
+        let (total_usage_percent, usage_quality) = match (self.prev_total, curr_total) {
+            (Some(prev), Some(curr)) => match compute_usage_percent(prev, curr) {
+                Some(u) => (Some(u), SampleQuality::from_finite(u as f64)),
+                None => (None, SampleQuality::PendingBaseline),
+            },
+            (None, Some(_)) => (None, SampleQuality::PendingBaseline),
+            (_, None) => (None, SampleQuality::ReadError),
         };
 
         self.prev_total = curr_total;
 
         let frequency_ghz =
             read_overall_cpu_frequency_ghz(cpu_sys_root, proc_cpuinfo_path, logical_cores);
+        let freq_quality = match frequency_ghz {
+            Some(f) => SampleQuality::from_finite(f as f64),
+            None => SampleQuality::Unsupported,
+        };
 
-        CpuMetrics {
+        let metrics = CpuMetrics {
             vendor,
             model,
             total_usage_percent,
             logical_cores,
             frequency_ghz,
             temperature_celsius: cpu_temp_c,
+        };
+
+        CpuSampleResult {
+            metrics,
+            history_samples: vec![
+                HistoryMetricSample {
+                    metric_key: "cpu.usage",
+                    source: String::new(),
+                    unit: "%",
+                    quality: usage_quality,
+                },
+                HistoryMetricSample {
+                    metric_key: "cpu.frequency",
+                    source: String::new(),
+                    unit: "GHz",
+                    quality: freq_quality,
+                },
+                HistoryMetricSample {
+                    metric_key: "cpu.temperature",
+                    source: String::new(),
+                    unit: "°C",
+                    quality: temp_quality,
+                },
+            ],
         }
     }
 
@@ -290,6 +391,76 @@ mod tests {
         fs::remove_dir_all(&sys_cpu).unwrap();
         let second = collector.sample_from_paths(&proc_stat, &sys_cpu, &proc_cpuinfo, None);
         assert!(second.frequency_ghz.is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cpu_sample_quality_distinguishes_pending_unsupported_and_read_error() {
+        let dir = unique_temp_dir("quality");
+        let missing_stat = dir.join("missing_stat");
+        let missing_cpuinfo = dir.join("missing_cpuinfo");
+        let missing_sys = dir.join("missing_sys");
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut collector = CpuCollector::new();
+        let err_sensor = SensorSummary {
+            readings: Vec::new(),
+            cpu_package_temp_c: None,
+            hwmon_available: true,
+            hwmon_read_error: true,
+        };
+        let r_err = collector.sample_from_paths_with_quality(
+            &missing_stat,
+            &missing_sys,
+            &missing_cpuinfo,
+            &err_sensor,
+        );
+        assert_eq!(r_err.history_samples[0].quality, SampleQuality::ReadError);
+        assert_eq!(r_err.history_samples[2].quality, SampleQuality::ReadError);
+
+        let proc_stat = dir.join("stat");
+        fs::write(&proc_stat, "cpu  100 0 100 800 0 0 0 0 0 0\n").unwrap();
+        let unsup_sensor = SensorSummary {
+            readings: Vec::new(),
+            cpu_package_temp_c: None,
+            hwmon_available: false,
+            hwmon_read_error: false,
+        };
+        let r_base = collector.sample_from_paths_with_quality(
+            &proc_stat,
+            &missing_sys,
+            &missing_cpuinfo,
+            &unsup_sensor,
+        );
+        assert_eq!(
+            r_base.history_samples[0].quality,
+            SampleQuality::PendingBaseline
+        );
+        assert_eq!(
+            r_base.history_samples[1].quality,
+            SampleQuality::Unsupported
+        );
+        assert_eq!(
+            r_base.history_samples[2].quality,
+            SampleQuality::Unsupported
+        );
+
+        fs::write(&proc_stat, "cpu  200 0 200 1600 0 0 0 0 0 0\n").unwrap();
+        let ok_sensor = SensorSummary {
+            readings: Vec::new(),
+            cpu_package_temp_c: Some(48.5),
+            hwmon_available: true,
+            hwmon_read_error: false,
+        };
+        let r_ok = collector.sample_from_paths_with_quality(
+            &proc_stat,
+            &missing_sys,
+            &missing_cpuinfo,
+            &ok_sensor,
+        );
+        assert_eq!(r_ok.history_samples[0].quality, SampleQuality::Ok(20.0));
+        assert_eq!(r_ok.history_samples[2].quality, SampleQuality::Ok(48.5));
 
         let _ = fs::remove_dir_all(&dir);
     }

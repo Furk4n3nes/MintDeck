@@ -8,21 +8,136 @@
 //!   same NVIDIA GPU.
 //! - Never fabricates unavailable metrics (`None` -> JSON `null`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 
-use crate::monitoring::models::GpuMetrics;
+use crate::monitoring::models::{GpuMetrics, HistoryMetricSample, SampleQuality};
+
+pub struct GpuSampleResult {
+    pub gpus: Vec<GpuMetrics>,
+    pub history_samples: Vec<HistoryMetricSample>,
+}
 
 /// Samples all available GPUs on the host. Set `allow_nvidia_smi = false` on
 /// intermediate ticks to avoid unnecessary subprocess spawns every second.
 pub fn sample_gpus(allow_nvidia_smi: bool, cached_nvidia: &mut Vec<GpuMetrics>) -> Vec<GpuMetrics> {
+    sample_gpus_with_quality(allow_nvidia_smi, cached_nvidia).gpus
+}
+
+/// Samples GPUs along with per-GPU `SampleQuality` history samples.
+pub fn sample_gpus_with_quality(
+    allow_nvidia_smi: bool,
+    cached_nvidia: &mut Vec<GpuMetrics>,
+) -> GpuSampleResult {
+    let mut nvidia_read_error = false;
     if allow_nvidia_smi {
-        *cached_nvidia = probe_nvidia_smi();
+        let (list, err) = probe_nvidia_smi_with_status();
+        *cached_nvidia = list;
+        nvidia_read_error = err;
     }
-    let drm_gpus = sample_gpus_from_drm_dir(Path::new("/sys/class/drm"));
-    merge_gpu_sources(cached_nvidia, drm_gpus)
+    let (drm_gpus, drm_pci_slots) =
+        sample_gpus_from_drm_dir_with_slots(Path::new("/sys/class/drm"));
+    let gpus = merge_gpu_sources(cached_nvidia, drm_gpus);
+    let history_samples = build_gpu_history_samples(&gpus, &drm_pci_slots, nvidia_read_error);
+    GpuSampleResult {
+        gpus,
+        history_samples,
+    }
+}
+
+fn normalize_gpu_identifier(raw: &str) -> String {
+    let normalized: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, ':' | '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if normalized.is_empty() {
+        "unknown".to_string()
+    } else {
+        normalized
+    }
+}
+
+fn gpu_history_source(gpu: &GpuMetrics, drm_pci_slots: &HashMap<String, String>) -> String {
+    if let Some(slot) = drm_pci_slots.get(&gpu.id) {
+        return format!("gpu:{}", normalize_gpu_identifier(slot));
+    }
+    let stable_id = if !gpu.id.trim().is_empty() {
+        normalize_gpu_identifier(&gpu.id)
+    } else {
+        normalize_gpu_identifier(&gpu.name)
+    };
+    format!("gpu:{stable_id}")
+}
+
+fn build_gpu_history_samples(
+    gpus: &[GpuMetrics],
+    drm_pci_slots: &HashMap<String, String>,
+    nvidia_read_error: bool,
+) -> Vec<HistoryMetricSample> {
+    let mut out = Vec::with_capacity(gpus.len() * 4);
+    for g in gpus {
+        let source = gpu_history_source(g, drm_pci_slots);
+        let fallback_q = if nvidia_read_error && g.vendor == "NVIDIA" {
+            SampleQuality::ReadError
+        } else {
+            SampleQuality::Unsupported
+        };
+        out.push(HistoryMetricSample {
+            metric_key: "gpu.usage",
+            source: source.clone(),
+            unit: "%",
+            quality: g
+                .utilization_percent
+                .map(|v| SampleQuality::from_finite(v as f64))
+                .unwrap_or(fallback_q),
+        });
+        out.push(HistoryMetricSample {
+            metric_key: "gpu.temperature",
+            source: source.clone(),
+            unit: "°C",
+            quality: g
+                .temperature_celsius
+                .map(|v| SampleQuality::from_finite(v as f64))
+                .unwrap_or(fallback_q),
+        });
+        out.push(HistoryMetricSample {
+            metric_key: "gpu.vram_used",
+            source: source.clone(),
+            unit: "bytes",
+            quality: g
+                .memory_used_bytes
+                .map(|v| SampleQuality::from_finite(v as f64))
+                .unwrap_or(fallback_q),
+        });
+        out.push(HistoryMetricSample {
+            metric_key: "gpu.vram_total",
+            source,
+            unit: "bytes",
+            quality: g
+                .memory_total_bytes
+                .map(|v| SampleQuality::from_finite(v as f64))
+                .unwrap_or(fallback_q),
+        });
+    }
+    if gpus.is_empty() && nvidia_read_error {
+        out.push(HistoryMetricSample {
+            metric_key: "gpu.usage",
+            source: "gpu:nvidia-smi".to_string(),
+            unit: "%",
+            quality: SampleQuality::ReadError,
+        });
+    }
+    out
 }
 
 /// Merges `nvidia-smi` results with DRM sysfs probes without duplicating the
@@ -48,8 +163,14 @@ pub fn merge_gpu_sources(nvidia_smi: &[GpuMetrics], drm_gpus: Vec<GpuMetrics>) -
 
 /// Probes `/sys/class/drm/card*/device` using vendor-specific adapters.
 pub fn sample_gpus_from_drm_dir(drm_dir: &Path) -> Vec<GpuMetrics> {
+    sample_gpus_from_drm_dir_with_slots(drm_dir).0
+}
+
+fn sample_gpus_from_drm_dir_with_slots(
+    drm_dir: &Path,
+) -> (Vec<GpuMetrics>, HashMap<String, String>) {
     let Ok(entries) = fs::read_dir(drm_dir) else {
-        return Vec::new();
+        return (Vec::new(), HashMap::new());
     };
 
     let mut card_dirs: Vec<(String, std::path::PathBuf)> = entries
@@ -71,19 +192,24 @@ pub fn sample_gpus_from_drm_dir(drm_dir: &Path) -> Vec<GpuMetrics> {
     card_dirs.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut seen_slots = HashSet::new();
+    let mut pci_slots = HashMap::new();
     let mut out = Vec::new();
     for (card_name, card_path) in card_dirs {
         let dev_dir = card_path.join("device");
-        if let Some(slot) = read_pci_slot(&dev_dir) {
-            if !seen_slots.insert(slot) {
+        let slot_opt = read_pci_slot(&dev_dir);
+        if let Some(ref slot) = slot_opt {
+            if !seen_slots.insert(slot.clone()) {
                 continue;
             }
         }
         if let Some(gpu) = probe_drm_adapter(&card_name, &card_path, &dev_dir) {
+            if let Some(slot) = slot_opt {
+                pci_slots.insert(gpu.id.clone(), slot);
+            }
             out.push(gpu);
         }
     }
-    out
+    (out, pci_slots)
 }
 
 fn probe_drm_adapter(card_name: &str, card_path: &Path, dev_dir: &Path) -> Option<GpuMetrics> {
@@ -166,24 +292,28 @@ fn probe_generic_drm(card_name: &str, vendor: &str, dev_dir: &Path) -> GpuMetric
 }
 
 /// Runs `nvidia-smi` with fixed static arguments (no user input).
-/// Returns an empty list if `nvidia-smi` is not installed or fails.
-fn probe_nvidia_smi() -> Vec<GpuMetrics> {
-    let Ok(output) = Command::new("nvidia-smi")
+/// Distinguishes missing binary (`Unsupported` -> `false` error) from execution
+/// failure (`ReadError` -> `true` error).
+fn probe_nvidia_smi_with_status() -> (Vec<GpuMetrics>, bool) {
+    let output = match Command::new("nvidia-smi")
         .args([
             "--query-gpu=pci.bus_id,name,utilization.gpu,temperature.gpu,memory.used,memory.total,clocks.current.graphics",
             "--format=csv,noheader,nounits",
         ])
         .output()
-    else {
-        return Vec::new();
+    {
+        Ok(out) => out,
+        Err(err) => {
+            return (Vec::new(), err.kind() != ErrorKind::NotFound);
+        }
     };
 
     if !output.status.success() {
-        return Vec::new();
+        return (Vec::new(), true);
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_nvidia_smi_csv(&stdout)
+    (parse_nvidia_smi_csv(&stdout), false)
 }
 
 /// Parses `nvidia-smi --query-gpu=... --format=csv,noheader,nounits` output.
@@ -214,7 +344,7 @@ pub fn parse_nvidia_smi_csv(csv: &str) -> Vec<GpuMetrics> {
 
         out.push(GpuMetrics {
             id: if bus_id.is_empty() {
-                format!("nvidia-{idx}")
+                format!("nvidia-{}", normalize_gpu_identifier(&name))
             } else {
                 bus_id.to_string()
             },
@@ -408,5 +538,44 @@ mod tests {
     fn missing_drm_dir_returns_empty_without_error() {
         let dir = unique_temp_dir("missing-drm");
         assert!(sample_gpus_from_drm_dir(&dir).is_empty());
+    }
+
+    #[test]
+    fn gpu_history_samples_classify_ok_unsupported_and_nvidia_read_error() {
+        let gpus = vec![GpuMetrics {
+            id: "0000:01:00.0".to_string(),
+            name: "GPU".to_string(),
+            vendor: "NVIDIA".to_string(),
+            utilization_percent: Some(30.0),
+            memory_used_bytes: None,
+            memory_total_bytes: Some(4_096),
+            temperature_celsius: Some(52.0),
+            clock_mhz: None,
+        }];
+        let samples = build_gpu_history_samples(&gpus, &HashMap::new(), false);
+        assert_eq!(samples.len(), 4);
+        assert_eq!(samples[0].metric_key, "gpu.usage");
+        assert_eq!(samples[0].source, "gpu:0000:01:00.0");
+        assert_eq!(samples[0].unit, "%");
+        assert_eq!(samples[0].quality, SampleQuality::Ok(30.0));
+        assert_eq!(samples[1].metric_key, "gpu.temperature");
+        assert_eq!(samples[1].unit, "°C");
+        assert_eq!(samples[2].metric_key, "gpu.vram_used");
+        assert_eq!(samples[2].unit, "bytes");
+        assert_eq!(samples[2].quality, SampleQuality::Unsupported);
+
+        // Non-finite float must map to ReadError.
+        assert_eq!(
+            SampleQuality::from_finite(f64::NAN),
+            SampleQuality::ReadError
+        );
+        assert_eq!(
+            SampleQuality::from_finite(f64::INFINITY),
+            SampleQuality::ReadError
+        );
+
+        let err_samples = build_gpu_history_samples(&[], &HashMap::new(), true);
+        assert_eq!(err_samples.len(), 1);
+        assert_eq!(err_samples[0].quality, SampleQuality::ReadError);
     }
 }

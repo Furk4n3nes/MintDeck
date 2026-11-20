@@ -5,7 +5,14 @@ use std::ffi::CString;
 use std::fs;
 use std::time::Instant;
 
-use crate::monitoring::models::{DiskMetrics, DiskMountMetrics};
+use crate::monitoring::models::{
+    DiskMetrics, DiskMountMetrics, HistoryMetricSample, SampleQuality,
+};
+
+pub struct DiskSampleResult {
+    pub metrics: DiskMetrics,
+    pub history_samples: Vec<HistoryMetricSample>,
+}
 
 const IGNORED_FS_TYPES: &[&str] = &[
     "proc",
@@ -43,35 +50,75 @@ impl DiskCollector {
     }
 
     pub fn sample(&mut self) -> DiskMetrics {
+        self.sample_with_quality().metrics
+    }
+
+    pub fn sample_with_quality(&mut self) -> DiskSampleResult {
         let mounts = collect_mounts();
-        let (read_bytes_per_sec, write_bytes_per_sec) = self.sample_io_rates();
-        DiskMetrics {
-            mounts,
-            read_bytes_per_sec,
-            write_bytes_per_sec,
+        let (read_bytes_per_sec, write_bytes_per_sec, read_q, write_q) = self.sample_io_rates();
+        DiskSampleResult {
+            metrics: DiskMetrics {
+                mounts,
+                read_bytes_per_sec,
+                write_bytes_per_sec,
+            },
+            history_samples: vec![
+                HistoryMetricSample {
+                    metric_key: "disk.read_speed",
+                    source: "disk:total".to_string(),
+                    unit: "bytes/sec",
+                    quality: read_q,
+                },
+                HistoryMetricSample {
+                    metric_key: "disk.write_speed",
+                    source: "disk:total".to_string(),
+                    unit: "bytes/sec",
+                    quality: write_q,
+                },
+            ],
         }
     }
 
-    fn sample_io_rates(&mut self) -> (Option<u64>, Option<u64>) {
+    fn sample_io_rates(&mut self) -> (Option<u64>, Option<u64>, SampleQuality, SampleQuality) {
         let Some((read_bytes, write_bytes)) = read_total_disk_io_bytes() else {
-            return (None, None);
+            return (
+                None,
+                None,
+                SampleQuality::ReadError,
+                SampleQuality::ReadError,
+            );
         };
         let now = Instant::now();
-        let rates = match self.prev_io {
+        let res = match self.prev_io {
             Some((prev_r, prev_w, prev_t)) => {
                 let elapsed = now.saturating_duration_since(prev_t).as_secs_f64();
                 if elapsed > 0.05 && read_bytes >= prev_r && write_bytes >= prev_w {
                     let r = ((read_bytes - prev_r) as f64 / elapsed).round() as u64;
                     let w = ((write_bytes - prev_w) as f64 / elapsed).round() as u64;
-                    (Some(r), Some(w))
+                    (
+                        Some(r),
+                        Some(w),
+                        SampleQuality::from_finite(r as f64),
+                        SampleQuality::from_finite(w as f64),
+                    )
                 } else {
-                    (None, None)
+                    (
+                        None,
+                        None,
+                        SampleQuality::PendingBaseline,
+                        SampleQuality::PendingBaseline,
+                    )
                 }
             }
-            None => (None, None),
+            None => (
+                None,
+                None,
+                SampleQuality::PendingBaseline,
+                SampleQuality::PendingBaseline,
+            ),
         };
         self.prev_io = Some((read_bytes, write_bytes, now));
-        rates
+        res
     }
 }
 
@@ -176,10 +223,15 @@ mod tests {
     #[test]
     fn disk_collector_reports_consistent_mounts_and_no_fake_initial_io() {
         let mut collector = DiskCollector::new();
-        let first = collector.sample();
-        assert!(first.read_bytes_per_sec.is_none());
-        assert!(first.write_bytes_per_sec.is_none());
-        for m in &first.mounts {
+        let first = collector.sample_with_quality();
+        assert!(first.metrics.read_bytes_per_sec.is_none());
+        assert!(first.metrics.write_bytes_per_sec.is_none());
+        assert_eq!(first.history_samples.len(), 2);
+        assert_eq!(first.history_samples[0].source, "disk:total");
+        assert_eq!(first.history_samples[0].unit, "bytes/sec");
+        assert_eq!(first.history_samples[1].source, "disk:total");
+        assert_eq!(first.history_samples[1].unit, "bytes/sec");
+        for m in &first.metrics.mounts {
             assert_eq!(m.used_bytes + m.available_bytes, m.total_bytes);
             assert!((0.0..=100.0).contains(&m.usage_percent));
         }

@@ -5,6 +5,43 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Quality classification for a single sampled history metric.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SampleQuality {
+    Ok(f64),
+    PendingBaseline,
+    Unsupported,
+    ReadError,
+}
+
+impl SampleQuality {
+    /// Returns `Ok(v)` when `v.is_finite()`, otherwise `ReadError`.
+    pub fn from_finite(v: f64) -> Self {
+        if v.is_finite() {
+            Self::Ok(v)
+        } else {
+            Self::ReadError
+        }
+    }
+}
+
+/// Internal per-tick metric sample with source, unit, and quality metadata
+/// for Phase 6.2+ history aggregation (never serialized to REST/WS snapshots).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryMetricSample {
+    pub metric_key: &'static str,
+    pub source: String,
+    pub unit: &'static str,
+    pub quality: SampleQuality,
+}
+
+/// Internal tick bundle carrying a timestamp and its `HistoryMetricSample` list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryTick {
+    pub timestamp_ms: i64,
+    pub samples: Vec<HistoryMetricSample>,
+}
+
 /// Subscribable monitoring data categories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

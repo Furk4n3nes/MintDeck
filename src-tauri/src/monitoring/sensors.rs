@@ -12,6 +12,8 @@ use crate::monitoring::models::SensorReading;
 pub struct SensorSummary {
     pub readings: Vec<SensorReading>,
     pub cpu_package_temp_c: Option<f32>,
+    pub hwmon_available: bool,
+    pub hwmon_read_error: bool,
 }
 
 /// Samples all readable Linux `hwmon` temperature and fan sensors.
@@ -21,8 +23,21 @@ pub fn sample_sensors() -> SensorSummary {
 
 /// Samples `hwmon` sensors from a custom root directory (used by unit tests).
 pub fn sample_sensors_at(hwmon_root: &Path) -> SensorSummary {
+    if !hwmon_root.exists() {
+        return SensorSummary {
+            readings: Vec::new(),
+            cpu_package_temp_c: None,
+            hwmon_available: false,
+            hwmon_read_error: false,
+        };
+    }
     let Ok(entries) = fs::read_dir(hwmon_root) else {
-        return SensorSummary::default();
+        return SensorSummary {
+            readings: Vec::new(),
+            cpu_package_temp_c: None,
+            hwmon_available: true,
+            hwmon_read_error: true,
+        };
     };
 
     let mut readings = Vec::new();
@@ -110,6 +125,8 @@ pub fn sample_sensors_at(hwmon_root: &Path) -> SensorSummary {
     SensorSummary {
         readings,
         cpu_package_temp_c,
+        hwmon_available: true,
+        hwmon_read_error: false,
     }
 }
 

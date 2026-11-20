@@ -22,7 +22,8 @@ use crate::monitoring::disk::DiskCollector;
 use crate::monitoring::gpu;
 use crate::monitoring::memory;
 use crate::monitoring::models::{
-    CpuMetrics, DiskMetrics, GpuMetrics, MemoryMetrics, MonitoringSnapshot, ProcessInfo,
+    CpuMetrics, DiskMetrics, GpuMetrics, HistoryMetricSample, HistoryTick, MemoryMetrics,
+    MonitoringSnapshot, ProcessInfo,
 };
 use crate::monitoring::network::NetworkCollector;
 use crate::monitoring::processes::ProcessCollector;
@@ -61,18 +62,18 @@ impl CollectorInnerState {
         }
     }
 
-    fn collect_once(&mut self, running: bool) -> MonitoringSnapshot {
+    fn collect_once(&mut self, running: bool) -> (MonitoringSnapshot, HistoryTick) {
         let sensor_summary = sensors::sample_sensors();
-        let cpu = self.cpu.sample(sensor_summary.cpu_package_temp_c);
-        let mem = memory::sample_memory();
-        let disk = self.disk.sample();
-        let net = self.network.sample();
+        let cpu_res = self.cpu.sample_with_quality(&sensor_summary);
+        let mem_res = memory::sample_memory_with_quality();
+        let disk_res = self.disk.sample_with_quality();
+        let net_res = self.network.sample_with_quality();
 
         let allow_nvidia_smi = self.tick % GPU_SUBPROCESS_TICKS == 0;
-        let gpus = gpu::sample_gpus(allow_nvidia_smi, &mut self.cached_nvidia_gpus);
+        let gpu_res = gpu::sample_gpus_with_quality(allow_nvidia_smi, &mut self.cached_nvidia_gpus);
 
         if self.tick % PROCESS_REFRESH_TICKS == 0 || self.cached_processes.is_empty() {
-            self.cached_processes = self.processes.sample(mem.total_bytes);
+            self.cached_processes = self.processes.sample(mem_res.metrics.total_bytes);
         }
         self.tick = self.tick.saturating_add(1);
 
@@ -81,17 +82,36 @@ impl CollectorInnerState {
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
 
-        MonitoringSnapshot {
+        let mut history_samples: Vec<HistoryMetricSample> = Vec::with_capacity(
+            cpu_res.history_samples.len()
+                + mem_res.history_samples.len()
+                + disk_res.history_samples.len()
+                + net_res.history_samples.len()
+                + gpu_res.history_samples.len(),
+        );
+        history_samples.extend(cpu_res.history_samples);
+        history_samples.extend(mem_res.history_samples);
+        history_samples.extend(disk_res.history_samples);
+        history_samples.extend(net_res.history_samples);
+        history_samples.extend(gpu_res.history_samples);
+
+        let snapshot = MonitoringSnapshot {
             timestamp_ms,
             collector_running: running,
-            cpu,
-            memory: mem,
-            disk,
-            network: net,
+            cpu: cpu_res.metrics,
+            memory: mem_res.metrics,
+            disk: disk_res.metrics,
+            network: net_res.interfaces,
             processes: self.cached_processes.clone(),
-            gpus,
+            gpus: gpu_res.gpus,
             sensors: sensor_summary.readings,
-        }
+        };
+        let history_tick = HistoryTick {
+            timestamp_ms,
+            samples: history_samples,
+        };
+
+        (snapshot, history_tick)
     }
 }
 
@@ -100,7 +120,9 @@ impl CollectorInnerState {
 pub struct MonitoringService {
     inner: Arc<Mutex<CollectorInnerState>>,
     latest: Arc<RwLock<Arc<MonitoringSnapshot>>>,
+    latest_history: Arc<RwLock<Arc<HistoryTick>>>,
     tx: broadcast::Sender<Arc<MonitoringSnapshot>>,
+    history_tx: broadcast::Sender<Arc<HistoryTick>>,
     running: Arc<AtomicBool>,
     sample_count: Arc<AtomicU64>,
     task_handle: tokio::sync::Mutex<Option<JoinHandle<()>>>,
@@ -116,13 +138,18 @@ impl MonitoringService {
     pub fn new() -> Self {
         let mut inner = CollectorInnerState::new();
         // Initial baseline sample (CPU usage and network/disk/process rates remain None).
-        let initial = Arc::new(inner.collect_once(false));
+        let (initial_snap, initial_history) = inner.collect_once(false);
+        let initial = Arc::new(initial_snap);
+        let initial_hist = Arc::new(initial_history);
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
+        let (history_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
 
         Self {
             inner: Arc::new(Mutex::new(inner)),
             latest: Arc::new(RwLock::new(initial)),
+            latest_history: Arc::new(RwLock::new(initial_hist)),
             tx,
+            history_tx,
             running: Arc::new(AtomicBool::new(false)),
             sample_count: Arc::new(AtomicU64::new(1)),
             task_handle: tokio::sync::Mutex::new(None),
@@ -152,7 +179,9 @@ impl MonitoringService {
 
         let inner = Arc::clone(&self.inner);
         let latest = Arc::clone(&self.latest);
+        let latest_history = Arc::clone(&self.latest_history);
         let tx = self.tx.clone();
+        let history_tx = self.history_tx.clone();
         let running = Arc::clone(&self.running);
         let sample_count = Arc::clone(&self.sample_count);
 
@@ -179,13 +208,18 @@ impl MonitoringService {
                         })
                         .await;
 
-                        if let Ok(Some(snap)) = sampled {
+                        if let Ok(Some((snap, hist))) = sampled {
                             let arc_snap = Arc::new(snap);
+                            let arc_hist = Arc::new(hist);
                             if let Ok(mut w) = latest.write() {
                                 *w = Arc::clone(&arc_snap);
                             }
+                            if let Ok(mut hw) = latest_history.write() {
+                                *hw = Arc::clone(&arc_hist);
+                            }
                             sample_count.fetch_add(1, Ordering::Relaxed);
                             let _ = tx.send(arc_snap);
+                            let _ = history_tx.send(arc_hist);
                         }
                     }
                 }
@@ -222,6 +256,24 @@ impl MonitoringService {
     /// Subscribes to live monitoring snapshot broadcasts (bounded, non-blocking for collector).
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<MonitoringSnapshot>> {
         self.tx.subscribe()
+    }
+
+    /// Returns the most recent internal `HistoryTick` (with `SampleQuality` metadata).
+    pub fn latest_history_samples(&self) -> Arc<HistoryTick> {
+        self.latest_history
+            .read()
+            .map(|g| Arc::clone(&g))
+            .unwrap_or_else(|_| {
+                Arc::new(HistoryTick {
+                    timestamp_ms: 0,
+                    samples: Vec::new(),
+                })
+            })
+    }
+
+    /// Subscribes to internal per-tick `HistoryTick` broadcasts for Phase 6.2 aggregation.
+    pub fn subscribe_history(&self) -> broadcast::Receiver<Arc<HistoryTick>> {
+        self.history_tx.subscribe()
     }
 
     pub fn is_running(&self) -> bool {
@@ -268,6 +320,7 @@ fn empty_snapshot() -> MonitoringSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::monitoring::models::SampleQuality;
 
     #[tokio::test]
     async fn start_if_enabled_respects_false_setting_and_stays_stopped() {
@@ -294,5 +347,39 @@ mod tests {
         token.cancel();
         svc.wait_stopped().await;
         assert!(!svc.is_running());
+    }
+
+    #[test]
+    fn initial_history_samples_classify_pending_baseline_and_exclude_processes() {
+        let svc = MonitoringService::new();
+        let tick = svc.latest_history_samples();
+        assert!(!tick.samples.is_empty());
+
+        let cpu_usage = tick
+            .samples
+            .iter()
+            .find(|s| s.metric_key == "cpu.usage")
+            .expect("cpu.usage sample");
+        assert_eq!(cpu_usage.quality, SampleQuality::PendingBaseline);
+
+        let disk_read = tick
+            .samples
+            .iter()
+            .find(|s| s.metric_key == "disk.read_speed")
+            .expect("disk.read_speed sample");
+        assert_eq!(disk_read.quality, SampleQuality::PendingBaseline);
+
+        let mem_used = tick
+            .samples
+            .iter()
+            .find(|s| s.metric_key == "memory.used")
+            .expect("memory.used sample");
+        assert!(matches!(mem_used.quality, SampleQuality::Ok(_)));
+
+        // Top Processes must NEVER be included in history_samples.
+        assert!(!tick
+            .samples
+            .iter()
+            .any(|s| s.metric_key.starts_with("process")));
     }
 }

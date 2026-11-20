@@ -11,4 +11,7 @@ pub mod processes;
 pub mod sensors;
 
 pub use collector::{MonitoringService, DEFAULT_SAMPLE_INTERVAL};
-pub use models::{FilteredMonitoringPayload, MonitoringCategory, MonitoringSnapshot};
+pub use models::{
+    FilteredMonitoringPayload, HistoryMetricSample, HistoryTick, MonitoringCategory,
+    MonitoringSnapshot, SampleQuality,
+};

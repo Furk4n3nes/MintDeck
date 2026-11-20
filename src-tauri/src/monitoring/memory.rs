@@ -2,11 +2,20 @@
 
 use std::fs;
 
-use crate::monitoring::models::MemoryMetrics;
+use crate::monitoring::models::{HistoryMetricSample, MemoryMetrics, SampleQuality};
+
+pub struct MemorySampleResult {
+    pub metrics: MemoryMetrics,
+    pub history_samples: Vec<HistoryMetricSample>,
+}
 
 pub fn sample_memory() -> MemoryMetrics {
+    sample_memory_with_quality().metrics
+}
+
+pub fn sample_memory_with_quality() -> MemorySampleResult {
     let Ok(content) = fs::read_to_string("/proc/meminfo") else {
-        return MemoryMetrics {
+        let metrics = MemoryMetrics {
             total_bytes: 0,
             used_bytes: 0,
             available_bytes: 0,
@@ -14,8 +23,78 @@ pub fn sample_memory() -> MemoryMetrics {
             swap_total_bytes: 0,
             swap_used_bytes: 0,
         };
+        return MemorySampleResult {
+            metrics,
+            history_samples: vec![
+                HistoryMetricSample {
+                    metric_key: "memory.used",
+                    source: String::new(),
+                    unit: "bytes",
+                    quality: SampleQuality::ReadError,
+                },
+                HistoryMetricSample {
+                    metric_key: "memory.total",
+                    source: String::new(),
+                    unit: "bytes",
+                    quality: SampleQuality::ReadError,
+                },
+                HistoryMetricSample {
+                    metric_key: "memory.usage_percent",
+                    source: String::new(),
+                    unit: "%",
+                    quality: SampleQuality::ReadError,
+                },
+            ],
+        };
     };
-    parse_meminfo(&content)
+    let metrics = parse_meminfo(&content);
+    let history_samples = if metrics.total_bytes == 0 {
+        vec![
+            HistoryMetricSample {
+                metric_key: "memory.used",
+                source: String::new(),
+                unit: "bytes",
+                quality: SampleQuality::ReadError,
+            },
+            HistoryMetricSample {
+                metric_key: "memory.total",
+                source: String::new(),
+                unit: "bytes",
+                quality: SampleQuality::ReadError,
+            },
+            HistoryMetricSample {
+                metric_key: "memory.usage_percent",
+                source: String::new(),
+                unit: "%",
+                quality: SampleQuality::ReadError,
+            },
+        ]
+    } else {
+        vec![
+            HistoryMetricSample {
+                metric_key: "memory.used",
+                source: String::new(),
+                unit: "bytes",
+                quality: SampleQuality::from_finite(metrics.used_bytes as f64),
+            },
+            HistoryMetricSample {
+                metric_key: "memory.total",
+                source: String::new(),
+                unit: "bytes",
+                quality: SampleQuality::from_finite(metrics.total_bytes as f64),
+            },
+            HistoryMetricSample {
+                metric_key: "memory.usage_percent",
+                source: String::new(),
+                unit: "%",
+                quality: SampleQuality::from_finite(metrics.usage_percent as f64),
+            },
+        ]
+    };
+    MemorySampleResult {
+        metrics,
+        history_samples,
+    }
 }
 
 fn parse_meminfo(content: &str) -> MemoryMetrics {
