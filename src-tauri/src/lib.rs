@@ -146,7 +146,11 @@ fn spawn_monitoring_startup(app_handle: AppHandle) {
         };
 
         let monitoring = state.monitoring();
+        let monitoring_history = state.monitoring_history();
         let shutdown_token = state.background_shutdown();
+        monitoring_history
+            .start_if_enabled(cfg.monitoring_enabled, &monitoring, shutdown_token.clone())
+            .await;
         monitoring
             .start_if_enabled(
                 cfg.monitoring_enabled,

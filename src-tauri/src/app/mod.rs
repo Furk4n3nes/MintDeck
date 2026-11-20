@@ -16,7 +16,7 @@ use crate::app::lifecycle::{LifecycleCoordinator, ShutdownReport, WindowCloseDec
 use crate::database::Database;
 use crate::devices::DevicePairingService;
 use crate::error::{AppError, AppResult};
-use crate::monitoring::MonitoringService;
+use crate::monitoring::{MonitoringHistoryService, MonitoringService};
 use crate::security::auth::{pepper_path_for_db, HostPepper};
 use crate::security::qr;
 use crate::server::{ServerLimits, ServerManager, ServerStatus, ServerStatusSnapshot};
@@ -84,6 +84,7 @@ pub struct AppState {
     lifecycle: Arc<LifecycleCoordinator>,
     pairing: Arc<DevicePairingService>,
     monitoring: Arc<MonitoringService>,
+    monitoring_history: Arc<MonitoringHistoryService>,
     server: Arc<ServerManager>,
     background_shutdown: CancellationToken,
 }
@@ -110,6 +111,7 @@ impl AppState {
         let database = Arc::new(database);
         let pairing = Arc::new(DevicePairingService::new(Arc::clone(&database), pepper)?);
         let monitoring = Arc::new(MonitoringService::new());
+        let monitoring_history = Arc::new(MonitoringHistoryService::new(Arc::clone(&database)));
 
         let info = AppInfo {
             name: "MintDeck",
@@ -139,6 +141,7 @@ impl AppState {
             lifecycle: Arc::new(LifecycleCoordinator::new()),
             pairing,
             monitoring,
+            monitoring_history,
             server,
             background_shutdown: CancellationToken::new(),
         })
@@ -162,6 +165,10 @@ impl AppState {
 
     pub fn monitoring(&self) -> Arc<MonitoringService> {
         Arc::clone(&self.monitoring)
+    }
+
+    pub fn monitoring_history(&self) -> Arc<MonitoringHistoryService> {
+        Arc::clone(&self.monitoring_history)
     }
 
     pub fn server(&self) -> Arc<ServerManager> {
@@ -291,17 +298,21 @@ pub fn request_async_shutdown(app_handle: AppHandle, reason: &'static str) {
     let server = state.server();
     let pairing = state.pairing();
     let monitoring = state.monitoring();
+    let monitoring_history = state.monitoring_history();
     let lifecycle = state.lifecycle_arc();
     let database = state.database_arc();
 
     tauri::async_runtime::spawn(async move {
-        // 1. Stop embedded HTTP/WS server, close WebSockets, and release port.
-        server.stop().await;
-
-        // 2. Ensure central monitoring collector has stopped cleanly.
+        // 1. Stop central monitoring collector first so no new ticks are produced.
         monitoring.wait_stopped().await;
 
-        // 3. Invalidate any in-memory pending pairing requests and run SQLite WAL
+        // 2. Cancel MonitoringHistoryService, flush active 10s bucket, and await task exit.
+        monitoring_history.shutdown_and_wait().await;
+
+        // 3. Stop embedded HTTP/WS server, close WebSockets, and release port.
+        server.stop().await;
+
+        // 4. Invalidate any in-memory pending pairing requests and run SQLite WAL
         //    checkpoint off the async runtime.
         let ckpt_res = tokio::task::spawn_blocking(move || {
             let _ = pairing.invalidate_pending_on_shutdown();
