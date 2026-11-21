@@ -103,6 +103,70 @@
       white-space: pre-wrap;
       word-break: break-all;
     }
+    .history-toolbar {
+      margin-bottom: 10px;
+    }
+    .range-btn {
+      display: inline-block;
+      background-color: #2b333d;
+      color: #e6edf3;
+      border: 1px solid #444c56;
+      border-radius: 5px;
+      padding: 6px 10px;
+      font-size: 13px;
+      margin-right: 4px;
+      margin-top: 4px;
+      cursor: pointer;
+    }
+    .range-btn.active {
+      background-color: #1f6feb;
+      border-color: #388bfd;
+      color: #ffffff;
+    }
+    .chart-card {
+      background-color: #161b22;
+      border: 1px solid #2b333d;
+      border-radius: 5px;
+      padding: 10px;
+      margin-top: 10px;
+    }
+    .chart-header {
+      display: block;
+      margin-bottom: 6px;
+    }
+    .chart-title {
+      font-size: 14px;
+      font-weight: bold;
+      color: #c9d1d9;
+      margin-right: 8px;
+    }
+    .chart-summary {
+      display: block;
+      font-size: 12px;
+      color: #8b949e;
+      margin-top: 3px;
+    }
+    .hist-select {
+      background-color: #0d1117;
+      color: #e6edf3;
+      border: 1px solid #30363d;
+      border-radius: 4px;
+      padding: 4px 6px;
+      font-size: 12px;
+      margin-top: 4px;
+    }
+    .chart-canvas-wrap {
+      width: 100%;
+      height: 155px;
+    }
+    .chart-canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .hidden {
+      display: none;
+    }
   </style>
 </head>
 <body>
@@ -150,6 +214,66 @@
       <div id="m-procs" class="log-box">Waiting for monitoring data...</div>
     </div>
 
+    <div class="card" id="section-history">
+      <h2>Monitoring History &amp; Charts</h2>
+      <div class="history-toolbar" id="hist-range-bar">
+        <button type="button" class="range-btn" data-range-ms="60000">1 dk</button>
+        <button type="button" class="range-btn" data-range-ms="300000">5 dk</button>
+        <button type="button" class="range-btn" data-range-ms="900000">15 dk</button>
+        <button type="button" class="range-btn active" data-range-ms="3600000">1 sa</button>
+        <button type="button" class="range-btn" data-range-ms="21600000">6 sa</button>
+        <button type="button" class="range-btn" data-range-ms="86400000">24 sa</button>
+        <button type="button" class="range-btn" data-range-ms="604800000">7 gün</button>
+        <button type="button" id="btn-hist-refresh" class="btn">Yenile</button>
+      </div>
+      <div id="hist-status" class="subtitle">Waiting for authentication...</div>
+
+      <div class="chart-card">
+        <div class="chart-header">
+          <span class="chart-title">CPU</span>
+          <span id="hist-cpu-summary" class="chart-summary">—</span>
+        </div>
+        <div class="chart-canvas-wrap"><canvas id="chart-cpu" class="chart-canvas"></canvas></div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-header">
+          <span class="chart-title">RAM</span>
+          <span id="hist-ram-summary" class="chart-summary">—</span>
+        </div>
+        <div class="chart-canvas-wrap"><canvas id="chart-ram" class="chart-canvas"></canvas></div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-header">
+          <span class="chart-title">GPU</span>
+          <select id="hist-gpu-source" class="hist-select hidden"></select>
+          <span id="hist-gpu-summary" class="chart-summary">—</span>
+        </div>
+        <div id="hist-gpu-empty" class="subtitle hidden">Desteklenen GPU geçmişi yok</div>
+        <div id="hist-gpu-wrap" class="chart-canvas-wrap"><canvas id="chart-gpu" class="chart-canvas"></canvas></div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-header">
+          <span class="chart-title">Network</span>
+          <select id="hist-net-source" class="hist-select">
+            <option value="net:total" selected>net:total</option>
+          </select>
+          <span id="hist-net-summary" class="chart-summary">—</span>
+        </div>
+        <div class="chart-canvas-wrap"><canvas id="chart-net" class="chart-canvas"></canvas></div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-header">
+          <span class="chart-title">Disk I/O</span>
+          <span id="hist-disk-summary" class="chart-summary">—</span>
+        </div>
+        <div class="chart-canvas-wrap"><canvas id="chart-disk" class="chart-canvas"></canvas></div>
+      </div>
+    </div>
+
     <div class="card">
       <h2>WebSocket Connection (/api/v1/ws)</h2>
       <div class="row">
@@ -171,6 +295,7 @@
     </div>
   </div>
 
+  <script type="text/javascript" src="/dashboard/js/charts.js"></script>
   <script type="text/javascript">
     (function () {
       "use strict";
@@ -473,6 +598,7 @@
               }));
               sendPing();
               pingIntervalId = window.setInterval(sendPing, PING_INTERVAL_MS);
+              refreshHistoryCharts();
             } else if (msg && (msg.type === "monitoring.snapshot" || msg.type === "monitoring.update") && msg.data) {
               renderRemoteMonitoring(msg.data);
             } else if (msg && msg.type === "pong") {
@@ -590,12 +716,384 @@
         }
       }
 
+      var histRangeMs = 3600000;
+      var histGpuSource = null;
+      var histNetSource = "net:total";
+      var histChartStates = {};
+      var histInFlight = false;
+      var histTimerId = null;
+
+      function getJsonWithBearer(path, callback) {
+        if (!deviceToken) {
+          callback(401, null);
+          return;
+        }
+        var xhr = new XMLHttpRequest();
+        xhr.open("GET", path, true);
+        xhr.setRequestHeader("Authorization", "Bearer " + deviceToken);
+        xhr.timeout = 10000;
+        xhr.onreadystatechange = function () {
+          if (xhr.readyState !== 4) {
+            return;
+          }
+          var parsed = null;
+          try {
+            parsed = JSON.parse(xhr.responseText);
+          } catch (e) {
+            parsed = null;
+          }
+          callback(xhr.status, parsed);
+        };
+        xhr.onerror = function () { callback(0, null); };
+        xhr.ontimeout = function () { callback(0, null); };
+        xhr.send();
+      }
+
+      function encodeSeriesQuery(list) {
+        var parts = [];
+        for (var i = 0; i < list.length; i++) {
+          var item = list[i];
+          var tok = item.source ? (item.metric_key + "|" + item.source) : item.metric_key;
+          parts.push(encodeURIComponent(tok));
+        }
+        return parts.join(",");
+      }
+
+      function findHistSeries(resp, metricKey, source) {
+        if (!resp || !resp.data || !resp.data.series) {
+          return null;
+        }
+        var list = resp.data.series;
+        for (var i = 0; i < list.length; i++) {
+          if (list[i].metric_key === metricKey && list[i].source === source) {
+            return list[i];
+          }
+        }
+        return null;
+      }
+
+      function updateHistSummary(elId, seriesList) {
+        var Charts = window.MintDeckCharts;
+        if (!Charts) { return; }
+        var parts = [];
+        for (var i = 0; i < seriesList.length; i++) {
+          var s = seriesList[i];
+          var sum = Charts.summarizeSeries(s);
+          if (sum && sum.lastAvg !== null) {
+            parts.push(
+              s.label + ": " + Charts.formatValue(sum.lastAvg, s.unit) +
+              " (min " + Charts.formatValue(sum.minVal, s.unit) +
+              " / max " + Charts.formatValue(sum.maxVal, s.unit) + ")"
+            );
+          }
+        }
+        setText(elId, parts.length > 0 ? parts.join(" | ") : "Veri yok");
+      }
+
+      function drawHistCard(canvasId, summaryId, stateObj) {
+        histChartStates[canvasId] = stateObj;
+        var Charts = window.MintDeckCharts;
+        var canvas = byId(canvasId);
+        if (!Charts || !canvas) { return; }
+        Charts.renderLineChart(canvas, stateObj);
+        updateHistSummary(summaryId, stateObj.seriesList);
+      }
+
+      function redrawHistCharts() {
+        var Charts = window.MintDeckCharts;
+        if (!Charts) { return; }
+        var ids = ["chart-cpu", "chart-ram", "chart-gpu", "chart-net", "chart-disk"];
+        for (var i = 0; i < ids.length; i++) {
+          var cid = ids[i];
+          if (histChartStates[cid]) {
+            var c = byId(cid);
+            if (c) { Charts.renderLineChart(c, histChartStates[cid]); }
+          }
+        }
+      }
+
+      function populateHistSelectors(sources) {
+        var gpuSources = [];
+        var netSources = ["net:total"];
+        for (var i = 0; i < sources.length; i++) {
+          var src = sources[i].source || "";
+          if (src.indexOf("gpu:") === 0 && gpuSources.indexOf(src) === -1) {
+            gpuSources.push(src);
+          }
+          if (src.indexOf("net:") === 0 && netSources.indexOf(src) === -1) {
+            netSources.push(src);
+          }
+        }
+
+        var gpuSel = byId("hist-gpu-source");
+        if (gpuSel) {
+          if (gpuSources.length === 0) {
+            histGpuSource = null;
+            gpuSel.className = "hist-select hidden";
+          } else {
+            if (!histGpuSource || gpuSources.indexOf(histGpuSource) === -1) {
+              histGpuSource = gpuSources[0];
+            }
+            gpuSel.innerHTML = "";
+            for (var g = 0; g < gpuSources.length; g++) {
+              var opt = document.createElement("option");
+              opt.value = gpuSources[g];
+              opt.textContent = gpuSources[g];
+              if (gpuSources[g] === histGpuSource) { opt.selected = true; }
+              gpuSel.appendChild(opt);
+            }
+            gpuSel.className = gpuSources.length > 1 ? "hist-select" : "hist-select hidden";
+          }
+        }
+
+        var netSel = byId("hist-net-source");
+        if (netSel) {
+          if (netSources.indexOf(histNetSource) === -1) {
+            histNetSource = "net:total";
+          }
+          netSel.innerHTML = "";
+          for (var n = 0; n < netSources.length; n++) {
+            var nOpt = document.createElement("option");
+            nOpt.value = netSources[n];
+            nOpt.textContent = netSources[n];
+            if (netSources[n] === histNetSource) { nOpt.selected = true; }
+            netSel.appendChild(nOpt);
+          }
+        }
+      }
+
+      function handleHistAuthFailure() {
+        safeRemoveStorage(STORAGE_TOKEN);
+        deviceToken = null;
+        setText("pair-status", "Token rejected/revoked; re-pair required", "status-err");
+        setText("hist-status", "Authentication required (token rejected)", "status-err");
+      }
+
+      function refreshHistoryCharts() {
+        if (!window.MintDeckCharts || !deviceToken || histInFlight || document.hidden) {
+          return;
+        }
+        histInFlight = true;
+        var toMs = (new Date()).getTime();
+        var fromMs = toMs - histRangeMs;
+        if (fromMs < 0) { fromMs = 0; }
+
+        getJsonWithBearer("/api/v1/monitoring/history/sources?from=" + fromMs + "&to=" + toMs, function (stSrc, srcBody) {
+          if (stSrc === 401) {
+            histInFlight = false;
+            handleHistAuthFailure();
+            return;
+          }
+          if (stSrc !== 200 || !srcBody || !srcBody.success) {
+            histInFlight = false;
+            setText("hist-status", "History unavailable (HTTP " + stSrc + ")", "status-warn");
+            return;
+          }
+
+          var sources = (srcBody.data && srcBody.data.sources) ? srcBody.data.sources : [];
+          populateHistSelectors(sources);
+
+          var batch1 = [
+            { metric_key: "cpu.usage", source: "" },
+            { metric_key: "cpu.temperature", source: "" },
+            { metric_key: "memory.usage_percent", source: "" },
+            { metric_key: "disk.read_speed", source: "disk:total" },
+            { metric_key: "disk.write_speed", source: "disk:total" }
+          ];
+          var batch2 = [
+            { metric_key: "network.download_speed", source: histNetSource },
+            { metric_key: "network.upload_speed", source: histNetSource }
+          ];
+          if (histGpuSource) {
+            batch2.push({ metric_key: "gpu.usage", source: histGpuSource });
+            batch2.push({ metric_key: "gpu.temperature", source: histGpuSource });
+          }
+
+          var url1 = "/api/v1/monitoring/history?from=" + fromMs + "&to=" + toMs + "&series=" + encodeSeriesQuery(batch1);
+          var url2 = "/api/v1/monitoring/history?from=" + fromMs + "&to=" + toMs + "&series=" + encodeSeriesQuery(batch2);
+
+          getJsonWithBearer(url1, function (st1, body1) {
+            if (st1 === 401) {
+              histInFlight = false;
+              handleHistAuthFailure();
+              return;
+            }
+            if (st1 !== 200 || !body1 || !body1.success) {
+              histInFlight = false;
+              setText("hist-status", "History query error (HTTP " + st1 + ")", "status-warn");
+              return;
+            }
+
+            getJsonWithBearer(url2, function (st2, body2) {
+              histInFlight = false;
+              if (st2 === 401) {
+                handleHistAuthFailure();
+                return;
+              }
+              if (st2 !== 200 || !body2 || !body2.success) {
+                setText("hist-status", "History query error (HTTP " + st2 + ")", "status-warn");
+                return;
+              }
+
+              setText("hist-status", "Updated " + (new Date()).toLocaleTimeString(), "status-ok");
+
+              var cpuUse = findHistSeries(body1, "cpu.usage", "");
+              var cpuTemp = findHistSeries(body1, "cpu.temperature", "");
+              var cpuList = [{
+                label: "CPU %",
+                color: "#3b82f6",
+                unit: "%",
+                downsampled: !!(cpuUse && cpuUse.downsampled),
+                points: cpuUse ? cpuUse.points : []
+              }];
+              if (cpuTemp && cpuTemp.points && cpuTemp.points.length > 0) {
+                cpuList.push({
+                  label: "Temp",
+                  color: "#f59e0b",
+                  unit: "°C",
+                  downsampled: !!cpuTemp.downsampled,
+                  points: cpuTemp.points
+                });
+              }
+              drawHistCard("chart-cpu", "hist-cpu-summary", {
+                seriesList: cpuList, fromMs: fromMs, toMs: toMs, fixedMin: 0, fixedMax: 100, theme: "dark"
+              });
+
+              var ramUse = findHistSeries(body1, "memory.usage_percent", "");
+              drawHistCard("chart-ram", "hist-ram-summary", {
+                seriesList: [{
+                  label: "RAM %",
+                  color: "#10b981",
+                  unit: "%",
+                  downsampled: !!(ramUse && ramUse.downsampled),
+                  points: ramUse ? ramUse.points : []
+                }],
+                fromMs: fromMs, toMs: toMs, fixedMin: 0, fixedMax: 100, theme: "dark"
+              });
+
+              var gpuWrap = byId("hist-gpu-wrap");
+              var gpuEmpty = byId("hist-gpu-empty");
+              if (!histGpuSource) {
+                if (gpuWrap) { gpuWrap.className = "chart-canvas-wrap hidden"; }
+                if (gpuEmpty) { gpuEmpty.className = "subtitle"; }
+                setText("hist-gpu-summary", "—");
+              } else {
+                if (gpuWrap) { gpuWrap.className = "chart-canvas-wrap"; }
+                if (gpuEmpty) { gpuEmpty.className = "subtitle hidden"; }
+                var gpuUse = findHistSeries(body2, "gpu.usage", histGpuSource);
+                var gpuTemp = findHistSeries(body2, "gpu.temperature", histGpuSource);
+                var gpuList = [{
+                  label: "GPU %",
+                  color: "#a855f7",
+                  unit: "%",
+                  downsampled: !!(gpuUse && gpuUse.downsampled),
+                  points: gpuUse ? gpuUse.points : []
+                }];
+                if (gpuTemp && gpuTemp.points && gpuTemp.points.length > 0) {
+                  gpuList.push({
+                    label: "Temp",
+                    color: "#ef4444",
+                    unit: "°C",
+                    downsampled: !!gpuTemp.downsampled,
+                    points: gpuTemp.points
+                  });
+                }
+                drawHistCard("chart-gpu", "hist-gpu-summary", {
+                  seriesList: gpuList, fromMs: fromMs, toMs: toMs, fixedMin: 0, fixedMax: 100, theme: "dark"
+                });
+              }
+
+              var netDl = findHistSeries(body2, "network.download_speed", histNetSource);
+              var netUl = findHistSeries(body2, "network.upload_speed", histNetSource);
+              drawHistCard("chart-net", "hist-net-summary", {
+                seriesList: [
+                  {
+                    label: "DL", color: "#06b6d4", unit: "bytes/sec",
+                    downsampled: !!(netDl && netDl.downsampled), points: netDl ? netDl.points : []
+                  },
+                  {
+                    label: "UL", color: "#f97316", unit: "bytes/sec",
+                    downsampled: !!(netUl && netUl.downsampled), points: netUl ? netUl.points : []
+                  }
+                ],
+                fromMs: fromMs, toMs: toMs, fixedMin: 0, fixedMax: null, theme: "dark"
+              });
+
+              var diskR = findHistSeries(body1, "disk.read_speed", "disk:total");
+              var diskW = findHistSeries(body1, "disk.write_speed", "disk:total");
+              drawHistCard("chart-disk", "hist-disk-summary", {
+                seriesList: [
+                  {
+                    label: "Read", color: "#22c55e", unit: "bytes/sec",
+                    downsampled: !!(diskR && diskR.downsampled), points: diskR ? diskR.points : []
+                  },
+                  {
+                    label: "Write", color: "#eab308", unit: "bytes/sec",
+                    downsampled: !!(diskW && diskW.downsampled), points: diskW ? diskW.points : []
+                  }
+                ],
+                fromMs: fromMs, toMs: toMs, fixedMin: 0, fixedMax: null, theme: "dark"
+              });
+            });
+          });
+        });
+      }
+
+      function initHistoryUi() {
+        var bar = byId("hist-range-bar");
+        if (bar) {
+          var btns = bar.getElementsByTagName("button");
+          for (var i = 0; i < btns.length; i++) {
+            if (btns[i].className.indexOf("range-btn") === -1) { continue; }
+            btns[i].onclick = function () {
+              var ms = parseInt(this.getAttribute("data-range-ms"), 10);
+              if (!ms) { return; }
+              histRangeMs = ms;
+              var all = bar.getElementsByTagName("button");
+              for (var j = 0; j < all.length; j++) {
+                if (all[j].className.indexOf("range-btn") !== -1) {
+                  all[j].className = "range-btn";
+                }
+              }
+              this.className = "range-btn active";
+              refreshHistoryCharts();
+            };
+          }
+        }
+        bindClick("btn-hist-refresh", refreshHistoryCharts);
+        var gpuSel = byId("hist-gpu-source");
+        if (gpuSel) {
+          gpuSel.onchange = function () {
+            histGpuSource = gpuSel.value || null;
+            refreshHistoryCharts();
+          };
+        }
+        var netSel = byId("hist-net-source");
+        if (netSel) {
+          netSel.onchange = function () {
+            histNetSource = netSel.value || "net:total";
+            refreshHistoryCharts();
+          };
+        }
+        window.addEventListener("resize", redrawHistCharts);
+        window.addEventListener("orientationchange", redrawHistCharts);
+        document.addEventListener("visibilitychange", function () {
+          if (!document.hidden && deviceToken) {
+            refreshHistoryCharts();
+          }
+        });
+        if (histTimerId === null) {
+          histTimerId = window.setInterval(refreshHistoryCharts, 10000);
+        }
+      }
+
       function bindClick(id, fn) {
         var el = byId(id);
         if (el) { el.onclick = fn; }
       }
 
       function init() {
+        initHistoryUi();
         deviceId = safeGetStorage(STORAGE_DEVICE_ID);
         if (!deviceId) {
           deviceId = "dev_" + generateRandomHex(8);

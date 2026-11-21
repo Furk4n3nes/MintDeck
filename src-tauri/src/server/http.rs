@@ -49,6 +49,9 @@ pub const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// Bundled ES5-compatible LAN dashboard page (no external CDN dependencies).
 const DASHBOARD_HTML: &str = include_str!("../../../frontend/dashboard/index.html");
 
+/// Shared pure-ES5 2D Canvas chart engine reused by the LAN dashboard.
+const DASHBOARD_CHARTS_JS: &str = include_str!("../../../frontend/desktop/js/charts.js");
+
 /// Callback invoked when pairing state changes (used by Tauri to notify desktop UI).
 pub type PairingChangeCallback = Arc<dyn Fn() + Send + Sync>;
 
@@ -128,6 +131,7 @@ pub fn build_router(state: Arc<HttpServerState>) -> Router {
     Router::new()
         .route("/api/v1/health", get(health_handler))
         .route("/dashboard", get(dashboard_handler))
+        .route("/dashboard/js/charts.js", get(dashboard_charts_js_handler))
         .route("/api/v1/ws", get(ws::ws_handler))
         .route("/api/v1/pairing/request", post(pairing_request_handler))
         .route("/api/v1/pairing/status", post(pairing_status_handler))
@@ -224,6 +228,24 @@ async fn dashboard_handler() -> impl IntoResponse {
             ),
         ],
         Html(DASHBOARD_HTML),
+    )
+}
+
+async fn dashboard_charts_js_handler() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/javascript; charset=utf-8"),
+            ),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+        ],
+        DASHBOARD_CHARTS_JS,
     )
 }
 

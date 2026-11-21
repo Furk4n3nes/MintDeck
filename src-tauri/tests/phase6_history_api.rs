@@ -250,6 +250,19 @@ async fn history_rest_endpoints_enforce_auth_validation_split_query_and_downsamp
         .iter()
         .any(|s| s["metric_key"] == "disk.read_speed" && s["source"] == "disk:total"));
 
+    // 6. Static ES5 chart engine route `/dashboard/js/charts.js` -> 200
+    let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect(addr).await.expect("tcp");
+    let req = format!(
+        "GET /dashboard/js/charts.js HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.expect("write");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.expect("read");
+    let text = String::from_utf8_lossy(&raw);
+    assert!(text.starts_with("HTTP/1.1 200 OK"));
+    assert!(text.contains("MintDeckCharts"));
+
     manager.stop().await;
     let _ = fs::remove_dir_all(&dir);
 }
