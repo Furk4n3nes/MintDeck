@@ -125,12 +125,13 @@ impl AppState {
                 .unwrap_or_else(|_| "unknown".to_string()),
         };
 
-        let server = Arc::new(ServerManager::with_services(
+        let server = Arc::new(ServerManager::with_all_services(
             loaded_settings.server_port,
             loaded_settings.network_interface.clone(),
             ServerLimits::default(),
             Some(Arc::clone(&pairing)),
             Some(Arc::clone(&monitoring)),
+            Some(Arc::clone(&database)),
         ));
 
         Ok(Self {

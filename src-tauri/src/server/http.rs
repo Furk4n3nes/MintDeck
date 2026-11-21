@@ -14,12 +14,13 @@
 //!   - `POST /api/v1/pairing/claim`
 //!   - `GET /api/v1/auth/me` (Bearer token protected)
 
+use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -30,9 +31,13 @@ use tokio_util::sync::CancellationToken;
 use tower_http::limit::RequestBodyLimitLayer;
 use tracing::warn;
 
+use crate::database::Database;
 use crate::devices::DevicePairingService;
 use crate::error::AppError;
-use crate::monitoring::MonitoringService;
+use crate::monitoring::{
+    list_monitoring_history_sources, query_monitoring_history, HistorySeriesRequest,
+    MonitoringService,
+};
 use crate::server::ws;
 
 /// Maximum allowed HTTP request body size (64 KiB).
@@ -57,10 +62,12 @@ pub struct HttpServerState {
     pub ws_idle_timeout: Duration,
     pub pairing: Option<Arc<DevicePairingService>>,
     pub monitoring: Option<Arc<MonitoringService>>,
+    pub database: Option<Arc<Database>>,
     pub on_pairing_changed: Option<PairingChangeCallback>,
 }
 
 impl HttpServerState {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         bind_ip: Ipv4Addr,
         port: u16,
@@ -68,6 +75,7 @@ impl HttpServerState {
         ws_idle_timeout: Duration,
         pairing: Option<Arc<DevicePairingService>>,
         monitoring: Option<Arc<MonitoringService>>,
+        database: Option<Arc<Database>>,
         on_pairing_changed: Option<PairingChangeCallback>,
     ) -> Self {
         let expected_host = format!("{bind_ip}:{port}");
@@ -81,6 +89,7 @@ impl HttpServerState {
             ws_idle_timeout,
             pairing,
             monitoring,
+            database,
             on_pairing_changed,
         }
     }
@@ -127,6 +136,14 @@ pub fn build_router(state: Arc<HttpServerState>) -> Router {
         .route(
             "/api/v1/monitoring/current",
             get(monitoring_current_handler),
+        )
+        .route(
+            "/api/v1/monitoring/history",
+            get(monitoring_history_handler),
+        )
+        .route(
+            "/api/v1/monitoring/history/sources",
+            get(monitoring_history_sources_handler),
         )
         .fallback(not_found_handler)
         .layer(RequestBodyLimitLayer::new(MAX_HTTP_BODY_BYTES))
@@ -385,6 +402,264 @@ async fn monitoring_current_handler(
         StatusCode::OK,
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
         Json((*snapshot).clone()),
+    )
+        .into_response()
+}
+
+struct MonitoringHistoryQueryParams {
+    series: Option<String>,
+    metric: Option<String>,
+    source: Option<String>,
+}
+
+fn parse_series_params(
+    params: &MonitoringHistoryQueryParams,
+) -> Result<Vec<HistorySeriesRequest>, String> {
+    if let Some(raw_series) = &params.series {
+        let mut out = Vec::new();
+        for token in raw_series.split(',') {
+            let trimmed = token.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some((metric, src)) = trimmed.split_once('|') {
+                out.push(HistorySeriesRequest {
+                    metric_key: metric.trim().to_string(),
+                    source: src.trim().to_string(),
+                });
+            } else {
+                out.push(HistorySeriesRequest {
+                    metric_key: trimmed.to_string(),
+                    source: String::new(),
+                });
+            }
+        }
+        if out.is_empty() {
+            return Err("series query parameter must contain at least one metric".to_string());
+        }
+        return Ok(out);
+    }
+
+    if let Some(metric) = &params.metric {
+        return Ok(vec![HistorySeriesRequest {
+            metric_key: metric.trim().to_string(),
+            source: params.source.clone().unwrap_or_default().trim().to_string(),
+        }]);
+    }
+
+    Err("missing required 'series' or 'metric' query parameter".to_string())
+}
+
+fn verify_bearer_auth(state: &HttpServerState, headers: &HeaderMap) -> Option<Response> {
+    let Some(pairing) = &state.pairing else {
+        return Some(history_envelope_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "Authentication service unavailable",
+        ));
+    };
+
+    let Some(token) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+    else {
+        return Some(history_envelope_error(
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHORIZED",
+            "Missing or invalid Authorization Bearer token",
+        ));
+    };
+
+    if pairing.authenticate_token(token, None).is_err() {
+        return Some(history_envelope_error(
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHORIZED",
+            "Invalid or revoked device token",
+        ));
+    }
+
+    None
+}
+
+fn decode_query_component(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        if bytes[i] == b'+' {
+            out.push(b' ');
+        } else {
+            out.push(bytes[i]);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_query_map(query: Option<&str>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Some(q) = query else {
+        return map;
+    };
+    for pair in q.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        map.insert(decode_query_component(k), decode_query_component(v));
+    }
+    map
+}
+
+fn parse_history_query_params(
+    query: Option<&str>,
+) -> Result<(i64, i64, Vec<HistorySeriesRequest>), String> {
+    let map = parse_query_map(query);
+    let from_ms = map
+        .get("from")
+        .and_then(|v| v.parse::<i64>().ok())
+        .ok_or_else(|| "Query parameters 'from' and 'to' (UTC Unix ms) are required".to_string())?;
+    let to_ms = map
+        .get("to")
+        .and_then(|v| v.parse::<i64>().ok())
+        .ok_or_else(|| "Query parameters 'from' and 'to' (UTC Unix ms) are required".to_string())?;
+
+    let params = MonitoringHistoryQueryParams {
+        series: map.get("series").cloned(),
+        metric: map.get("metric").cloned(),
+        source: map.get("source").cloned(),
+    };
+    let series = parse_series_params(&params)?;
+    Ok((from_ms, to_ms, series))
+}
+
+fn parse_sources_query_params(query: Option<&str>) -> Result<(i64, i64), String> {
+    let map = parse_query_map(query);
+    let from_ms = map
+        .get("from")
+        .and_then(|v| v.parse::<i64>().ok())
+        .ok_or_else(|| "Query parameters 'from' and 'to' (UTC Unix ms) are required".to_string())?;
+    let to_ms = map
+        .get("to")
+        .and_then(|v| v.parse::<i64>().ok())
+        .ok_or_else(|| "Query parameters 'from' and 'to' (UTC Unix ms) are required".to_string())?;
+    Ok((from_ms, to_ms))
+}
+
+async fn monitoring_history_handler(
+    State(state): State<Arc<HttpServerState>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if let Some(resp) = verify_bearer_auth(&state, &headers) {
+        return resp;
+    }
+
+    let Some(database) = &state.database else {
+        return history_envelope_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "History database unavailable",
+        );
+    };
+
+    let (from_ms, to_ms, series) = match parse_history_query_params(uri.query()) {
+        Ok(parsed) => parsed,
+        Err(msg) => return history_envelope_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", &msg),
+    };
+
+    match query_monitoring_history(database, from_ms, to_ms, series).await {
+        Ok(data) => history_envelope_ok(data),
+        Err(AppError::Validation(msg)) => {
+            history_envelope_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", &msg)
+        }
+        Err(_) => history_envelope_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Failed to query monitoring history",
+        ),
+    }
+}
+
+async fn monitoring_history_sources_handler(
+    State(state): State<Arc<HttpServerState>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if let Some(resp) = verify_bearer_auth(&state, &headers) {
+        return resp;
+    }
+
+    let Some(database) = &state.database else {
+        return history_envelope_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "History database unavailable",
+        );
+    };
+
+    let (from_ms, to_ms) = match parse_sources_query_params(uri.query()) {
+        Ok(parsed) => parsed,
+        Err(msg) => return history_envelope_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", &msg),
+    };
+
+    match list_monitoring_history_sources(database, from_ms, to_ms).await {
+        Ok(data) => history_envelope_ok(data),
+        Err(AppError::Validation(msg)) => {
+            history_envelope_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", &msg)
+        }
+        Err(_) => history_envelope_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Failed to discover monitoring history sources",
+        ),
+    }
+}
+
+fn envelope_timestamp_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn history_envelope_ok<T: Serialize>(data: T) -> Response {
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(json!({
+            "success": true,
+            "data": data,
+            "error": null,
+            "timestamp": envelope_timestamp_ms()
+        })),
+    )
+        .into_response()
+}
+
+fn history_envelope_error(status: StatusCode, code: &str, message: &str) -> Response {
+    (
+        status,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(json!({
+            "success": false,
+            "data": null,
+            "error": {
+                "code": code,
+                "message": message
+            },
+            "timestamp": envelope_timestamp_ms()
+        })),
     )
         .into_response()
 }

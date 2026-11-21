@@ -104,6 +104,8 @@ pub fn run() -> AppResult<()> {
             app::commands::list_paired_devices,
             app::commands::revoke_device,
             app::commands::get_monitoring_snapshot,
+            app::commands::get_monitoring_history,
+            app::commands::list_monitoring_history_sources,
         ])
         .build(tauri::generate_context!())
         .map_err(|err| AppError::Runtime(format!("failed to build Tauri application: {err}")))?;

@@ -9,7 +9,11 @@ use tracing::{debug, error, info};
 use crate::app::{AppInfo, AppState, ConnectionQrInfo, FoundationHealth, FrontendReadyAck};
 use crate::devices::{PairedDeviceView, PendingPairingInfo};
 use crate::error::{AppError, IpcError};
-use crate::monitoring::MonitoringSnapshot;
+use crate::monitoring::{
+    list_monitoring_history_sources as query_history_sources,
+    query_monitoring_history as query_history, HistoryQueryResponse, HistorySeriesRequest,
+    HistorySourcesResponse, MonitoringSnapshot,
+};
 use crate::security::auth::RemoteRole;
 use crate::server::network::{self, NetworkInterfaceInfo};
 use crate::server::ServerStatusSnapshot;
@@ -237,6 +241,39 @@ pub fn list_paired_devices(state: State<'_, AppState>) -> Result<Vec<PairedDevic
 pub fn get_monitoring_snapshot(state: State<'_, AppState>) -> Result<MonitoringSnapshot, IpcError> {
     let snap = state.monitoring().latest_snapshot();
     Ok((*snap).clone())
+}
+
+/// Queries monitoring history for 1..=8 `(metric_key, source)` series across `[from_ms, to_ms]`.
+#[tauri::command]
+pub async fn get_monitoring_history(
+    state: State<'_, AppState>,
+    from_ms: i64,
+    to_ms: i64,
+    series: Vec<HistorySeriesRequest>,
+) -> Result<HistoryQueryResponse, IpcError> {
+    let db = state.database_arc();
+    query_history(&db, from_ms, to_ms, series)
+        .await
+        .map_err(|err| {
+            error!(error = %err, "IPC get_monitoring_history failed");
+            IpcError::from(err)
+        })
+}
+
+/// Lists distinct `(metric_key, source, unit)` series available within `[from_ms, to_ms]`.
+#[tauri::command]
+pub async fn list_monitoring_history_sources(
+    state: State<'_, AppState>,
+    from_ms: i64,
+    to_ms: i64,
+) -> Result<HistorySourcesResponse, IpcError> {
+    let db = state.database_arc();
+    query_history_sources(&db, from_ms, to_ms)
+        .await
+        .map_err(|err| {
+            error!(error = %err, "IPC list_monitoring_history_sources failed");
+            IpcError::from(err)
+        })
 }
 
 /// Revokes a paired device and immediately terminates its active WebSocket sessions.

@@ -28,6 +28,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
+use crate::database::Database;
 use crate::devices::DevicePairingService;
 use crate::error::{AppError, AppResult};
 use crate::monitoring::MonitoringService;
@@ -124,6 +125,7 @@ pub struct ServerManager {
     running: AsyncMutex<Option<RunningServerHandle>>,
     pairing: Option<Arc<DevicePairingService>>,
     monitoring: Option<Arc<MonitoringService>>,
+    database: Option<Arc<Database>>,
     on_pairing_changed: RwLock<Option<PairingChangeCallback>>,
 }
 
@@ -164,6 +166,25 @@ impl ServerManager {
         pairing: Option<Arc<DevicePairingService>>,
         monitoring: Option<Arc<MonitoringService>>,
     ) -> Self {
+        Self::with_all_services(
+            configured_port,
+            configured_interface,
+            limits,
+            pairing,
+            monitoring,
+            None,
+        )
+    }
+
+    /// Creates a new [`ServerManager`] wired with pairing, monitoring, and SQLite database.
+    pub fn with_all_services(
+        configured_port: u16,
+        configured_interface: String,
+        limits: ServerLimits,
+        pairing: Option<Arc<DevicePairingService>>,
+        monitoring: Option<Arc<MonitoringService>>,
+        database: Option<Arc<Database>>,
+    ) -> Self {
         let initial = ServerStatusSnapshot {
             status: ServerStatus::Stopped,
             status_code: ServerStatus::Stopped.as_str(),
@@ -182,6 +203,7 @@ impl ServerManager {
             running: AsyncMutex::new(None),
             pairing,
             monitoring,
+            database,
             on_pairing_changed: RwLock::new(None),
         }
     }
@@ -410,6 +432,7 @@ impl ServerManager {
             self.limits.ws_idle_timeout,
             self.pairing.clone(),
             self.monitoring.clone(),
+            self.database.clone(),
             pairing_cb,
         ));
         let router = build_router(http_state);
