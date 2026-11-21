@@ -429,6 +429,7 @@
     applyTheme(settings.application_theme);
     setConnectedBadge("IPC Connected (app://ready)");
     startDesktopMonitoringPoll(invoke);
+    initDesktopHistoryCharts(invoke, settings.application_theme);
   }
 
   function formatBytes(b) {
@@ -583,6 +584,354 @@
     }
     poll();
     window.setInterval(poll, 1500);
+  }
+
+  function initDesktopHistoryCharts(invoke, themeName) {
+    if (!window.MintDeckCharts) {
+      return;
+    }
+
+    var Charts = window.MintDeckCharts;
+    var activeRangeMs = 3600000; // default 1 sa
+    var selectedGpuSource = null;
+    var selectedNetSource = "net:total";
+    var chartStates = {};
+    var isRefreshing = false;
+    var theme = (themeName === "light") ? "light" : "dark";
+
+    var gpuSelect = document.getElementById("hist-gpu-source");
+    var netSelect = document.getElementById("hist-net-source");
+    var refreshBtn = document.getElementById("btn-history-refresh");
+    var rangeButtons = document.querySelectorAll(".range-btn");
+
+    function updateSummaryText(elId, seriesList) {
+      var parts = [];
+      for (var i = 0; i < seriesList.length; i++) {
+        var ser = seriesList[i];
+        var sum = Charts.summarizeSeries(ser);
+        if (sum && sum.lastAvg !== null) {
+          parts.push(
+            ser.label + ": " + Charts.formatValue(sum.lastAvg, ser.unit) +
+            " (min " + Charts.formatValue(sum.minVal, ser.unit) +
+            " / max " + Charts.formatValue(sum.maxVal, ser.unit) + ")"
+          );
+        }
+      }
+      setText(elId, parts.length > 0 ? parts.join(" | ") : "Veri yok");
+    }
+
+    function drawCard(canvasId, summaryId, stateObj) {
+      chartStates[canvasId] = stateObj;
+      var canvas = document.getElementById(canvasId);
+      if (!canvas) {
+        return;
+      }
+      Charts.renderLineChart(canvas, stateObj);
+      updateSummaryText(summaryId, stateObj.seriesList);
+      Charts.attachHover(
+        canvas,
+        function () { return chartStates[canvasId]; },
+        function (hoverText) {
+          if (hoverText) {
+            setText(summaryId, hoverText);
+          } else {
+            updateSummaryText(summaryId, chartStates[canvasId].seriesList);
+          }
+        }
+      );
+    }
+
+    function populateSourceSelectors(sources) {
+      var gpuSources = [];
+      var netSources = ["net:total"];
+      for (var i = 0; i < sources.length; i++) {
+        var src = sources[i].source || "";
+        if (src.indexOf("gpu:") === 0 && gpuSources.indexOf(src) === -1) {
+          gpuSources.push(src);
+        }
+        if (src.indexOf("net:") === 0 && netSources.indexOf(src) === -1) {
+          netSources.push(src);
+        }
+      }
+
+      if (gpuSelect) {
+        if (gpuSources.length === 0) {
+          selectedGpuSource = null;
+          gpuSelect.className = "select-input hidden";
+        } else {
+          if (!selectedGpuSource || gpuSources.indexOf(selectedGpuSource) === -1) {
+            selectedGpuSource = gpuSources[0];
+          }
+          gpuSelect.innerHTML = "";
+          for (var g = 0; g < gpuSources.length; g++) {
+            var opt = document.createElement("option");
+            opt.value = gpuSources[g];
+            opt.textContent = gpuSources[g];
+            if (gpuSources[g] === selectedGpuSource) {
+              opt.selected = true;
+            }
+            gpuSelect.appendChild(opt);
+          }
+          gpuSelect.className = gpuSources.length > 1 ? "select-input" : "select-input hidden";
+        }
+      }
+
+      if (netSelect) {
+        if (netSources.indexOf(selectedNetSource) === -1) {
+          selectedNetSource = "net:total";
+        }
+        netSelect.innerHTML = "";
+        for (var n = 0; n < netSources.length; n++) {
+          var nOpt = document.createElement("option");
+          nOpt.value = netSources[n];
+          nOpt.textContent = netSources[n];
+          if (netSources[n] === selectedNetSource) {
+            nOpt.selected = true;
+          }
+          netSelect.appendChild(nOpt);
+        }
+      }
+    }
+
+    function findSeries(resp, metricKey, source) {
+      if (!resp || !resp.series) {
+        return null;
+      }
+      for (var i = 0; i < resp.series.length; i++) {
+        var s = resp.series[i];
+        if (s.metric_key === metricKey && s.source === source) {
+          return s;
+        }
+      }
+      return null;
+    }
+
+    async function refreshHistory() {
+      if (isRefreshing || document.hidden) {
+        return;
+      }
+      isRefreshing = true;
+      try {
+        var toMs = Date.now();
+        var fromMs = Math.max(0, toMs - activeRangeMs);
+
+        var srcResp = await invoke("list_monitoring_history_sources", {
+          fromMs: fromMs,
+          toMs: toMs
+        });
+        populateSourceSelectors((srcResp && srcResp.sources) ? srcResp.sources : []);
+
+        var batch1Series = [
+          { metric_key: "cpu.usage", source: "" },
+          { metric_key: "cpu.temperature", source: "" },
+          { metric_key: "memory.usage_percent", source: "" },
+          { metric_key: "disk.read_speed", source: "disk:total" },
+          { metric_key: "disk.write_speed", source: "disk:total" }
+        ];
+        var batch2Series = [
+          { metric_key: "network.download_speed", source: selectedNetSource },
+          { metric_key: "network.upload_speed", source: selectedNetSource }
+        ];
+        if (selectedGpuSource) {
+          batch2Series.push({ metric_key: "gpu.usage", source: selectedGpuSource });
+          batch2Series.push({ metric_key: "gpu.temperature", source: selectedGpuSource });
+        }
+
+        var responses = await Promise.all([
+          invoke("get_monitoring_history", { fromMs: fromMs, toMs: toMs, series: batch1Series }),
+          invoke("get_monitoring_history", { fromMs: fromMs, toMs: toMs, series: batch2Series })
+        ]);
+        var r1 = responses[0];
+        var r2 = responses[1];
+
+        var cpuUse = findSeries(r1, "cpu.usage", "");
+        var cpuTemp = findSeries(r1, "cpu.temperature", "");
+        var cpuList = [{
+          label: "CPU %",
+          color: "#3b82f6",
+          unit: "%",
+          downsampled: !!(cpuUse && cpuUse.downsampled),
+          points: cpuUse ? cpuUse.points : []
+        }];
+        if (cpuTemp && cpuTemp.points && cpuTemp.points.length > 0) {
+          cpuList.push({
+            label: "Temp",
+            color: "#f59e0b",
+            unit: "°C",
+            downsampled: !!cpuTemp.downsampled,
+            points: cpuTemp.points
+          });
+        }
+        drawCard("chart-cpu", "hist-cpu-summary", {
+          seriesList: cpuList,
+          fromMs: fromMs,
+          toMs: toMs,
+          fixedMin: 0,
+          fixedMax: 100,
+          theme: theme
+        });
+
+        var ramUse = findSeries(r1, "memory.usage_percent", "");
+        drawCard("chart-ram", "hist-ram-summary", {
+          seriesList: [{
+            label: "RAM %",
+            color: "#10b981",
+            unit: "%",
+            downsampled: !!(ramUse && ramUse.downsampled),
+            points: ramUse ? ramUse.points : []
+          }],
+          fromMs: fromMs,
+          toMs: toMs,
+          fixedMin: 0,
+          fixedMax: 100,
+          theme: theme
+        });
+
+        var gpuWrap = document.getElementById("hist-gpu-wrap");
+        var gpuEmpty = document.getElementById("hist-gpu-empty");
+        if (!selectedGpuSource) {
+          if (gpuWrap) { gpuWrap.className = "chart-canvas-wrap hidden"; }
+          if (gpuEmpty) { gpuEmpty.className = "hint-text"; }
+          setText("hist-gpu-summary", "—");
+        } else {
+          if (gpuWrap) { gpuWrap.className = "chart-canvas-wrap"; }
+          if (gpuEmpty) { gpuEmpty.className = "hint-text hidden"; }
+          var gpuUse = findSeries(r2, "gpu.usage", selectedGpuSource);
+          var gpuTemp = findSeries(r2, "gpu.temperature", selectedGpuSource);
+          var gpuList = [{
+            label: "GPU %",
+            color: "#a855f7",
+            unit: "%",
+            downsampled: !!(gpuUse && gpuUse.downsampled),
+            points: gpuUse ? gpuUse.points : []
+          }];
+          if (gpuTemp && gpuTemp.points && gpuTemp.points.length > 0) {
+            gpuList.push({
+              label: "Temp",
+              color: "#ef4444",
+              unit: "°C",
+              downsampled: !!gpuTemp.downsampled,
+              points: gpuTemp.points
+            });
+          }
+          drawCard("chart-gpu", "hist-gpu-summary", {
+            seriesList: gpuList,
+            fromMs: fromMs,
+            toMs: toMs,
+            fixedMin: 0,
+            fixedMax: 100,
+            theme: theme
+          });
+        }
+
+        var netDl = findSeries(r2, "network.download_speed", selectedNetSource);
+        var netUl = findSeries(r2, "network.upload_speed", selectedNetSource);
+        drawCard("chart-net", "hist-net-summary", {
+          seriesList: [
+            {
+              label: "DL",
+              color: "#06b6d4",
+              unit: "bytes/sec",
+              downsampled: !!(netDl && netDl.downsampled),
+              points: netDl ? netDl.points : []
+            },
+            {
+              label: "UL",
+              color: "#f97316",
+              unit: "bytes/sec",
+              downsampled: !!(netUl && netUl.downsampled),
+              points: netUl ? netUl.points : []
+            }
+          ],
+          fromMs: fromMs,
+          toMs: toMs,
+          fixedMin: 0,
+          fixedMax: null,
+          theme: theme
+        });
+
+        var diskR = findSeries(r1, "disk.read_speed", "disk:total");
+        var diskW = findSeries(r1, "disk.write_speed", "disk:total");
+        drawCard("chart-disk", "hist-disk-summary", {
+          seriesList: [
+            {
+              label: "Read",
+              color: "#22c55e",
+              unit: "bytes/sec",
+              downsampled: !!(diskR && diskR.downsampled),
+              points: diskR ? diskR.points : []
+            },
+            {
+              label: "Write",
+              color: "#eab308",
+              unit: "bytes/sec",
+              downsampled: !!(diskW && diskW.downsampled),
+              points: diskW ? diskW.points : []
+            }
+          ],
+          fromMs: fromMs,
+          toMs: toMs,
+          fixedMin: 0,
+          fixedMax: null,
+          theme: theme
+        });
+      } catch (err) {
+        // Keep UI responsive if history query fails transiently.
+      } finally {
+        isRefreshing = false;
+      }
+    }
+
+    for (var b = 0; b < rangeButtons.length; b++) {
+      rangeButtons[b].addEventListener("click", function () {
+        var ms = parseInt(this.getAttribute("data-range-ms"), 10);
+        if (!ms) { return; }
+        activeRangeMs = ms;
+        for (var j = 0; j < rangeButtons.length; j++) {
+          rangeButtons[j].classList.remove("active");
+        }
+        this.classList.add("active");
+        refreshHistory();
+      });
+    }
+
+    if (refreshBtn) {
+      refreshBtn.addEventListener("click", refreshHistory);
+    }
+    if (gpuSelect) {
+      gpuSelect.addEventListener("change", function () {
+        selectedGpuSource = gpuSelect.value || null;
+        refreshHistory();
+      });
+    }
+    if (netSelect) {
+      netSelect.addEventListener("change", function () {
+        selectedNetSource = netSelect.value || "net:total";
+        refreshHistory();
+      });
+    }
+
+    window.addEventListener("resize", function () {
+      var ids = ["chart-cpu", "chart-ram", "chart-gpu", "chart-net", "chart-disk"];
+      for (var i = 0; i < ids.length; i++) {
+        var cid = ids[i];
+        if (chartStates[cid]) {
+          var c = document.getElementById(cid);
+          if (c) {
+            Charts.renderLineChart(c, chartStates[cid]);
+          }
+        }
+      }
+    });
+
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) {
+        refreshHistory();
+      }
+    });
+
+    refreshHistory();
+    window.setInterval(refreshHistory, 10000);
   }
 
   function wireControls(invoke) {

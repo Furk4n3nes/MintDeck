@@ -373,3 +373,73 @@ body.theme-light .list-item {
   border-color: #a63232;
   color: #ffffff;
 }
+
+.history-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.range-btn {
+  padding: 0.35rem 0.65rem;
+  font-size: 0.82rem;
+}
+
+.range-btn.active {
+  background-color: #2f81f7;
+  border-color: #388bfd;
+  color: #ffffff;
+}
+
+.charts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 1rem;
+}
+
+.chart-card {
+  border: 1px solid #2a313c;
+  border-radius: 6px;
+  padding: 0.85rem;
+  background-color: #14171c;
+}
+
+body.theme-light .chart-card {
+  border-color: #d6dde6;
+  background-color: #f9fbfd;
+}
+
+.chart-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.chart-card-header h3 {
+  margin: 0;
+  font-size: 0.96rem;
+}
+
+.chart-summary {
+  font-size: 0.78rem;
+  color: #9aa5b5;
+}
+
+body.theme-light .chart-summary {
+  color: #526071;
+}
+
+.chart-canvas-wrap {
+  width: 100%;
+  height: 170px;
+}
+
+.chart-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
