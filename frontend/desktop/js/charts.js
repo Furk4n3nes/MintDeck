@@ -38,6 +38,9 @@
   function formatTimeLabel(tsMs, rangeMs) {
     var d = new Date(tsMs);
     var hhmm = pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+    if (rangeMs <= 120000) {
+      return hhmm + ":" + pad2(d.getSeconds());
+    }
     if (rangeMs > 86400000) {
       return pad2(d.getDate()) + "/" + pad2(d.getMonth() + 1) + " " + hhmm;
     }
@@ -332,11 +335,140 @@
     };
   }
 
+  function createLiveRingBuffer(maxPoints) {
+    var limit = maxPoints || 60;
+    var seriesMap = {};
+    var lastState = {
+      cpu: null,
+      memory: null,
+      disk: null,
+      network: null,
+      gpus: null
+    };
+    var minTs = null;
+    var maxTs = null;
+
+    function pushPoint(metricKey, source, unit, ts, val) {
+      var key = metricKey + "|" + (source || "");
+      if (!seriesMap[key]) {
+        seriesMap[key] = {
+          metric_key: metricKey,
+          source: source || "",
+          unit: unit,
+          downsampled: false,
+          points: []
+        };
+      }
+      var numericVal = (val !== null && val !== undefined && !isNaN(val)) ? Number(val) : null;
+      var pts = seriesMap[key].points;
+      pts.push({
+        recorded_at: ts,
+        avg_value: numericVal,
+        min_value: numericVal,
+        max_value: numericVal
+      });
+      while (pts.length > limit) {
+        pts.shift();
+      }
+    }
+
+    function pushSnapshot(snap) {
+      if (!snap) {
+        return;
+      }
+      if (snap.cpu !== undefined && snap.cpu !== null) { lastState.cpu = snap.cpu; }
+      if (snap.memory !== undefined && snap.memory !== null) { lastState.memory = snap.memory; }
+      if (snap.disk !== undefined && snap.disk !== null) { lastState.disk = snap.disk; }
+      if (snap.network !== undefined && snap.network !== null) { lastState.network = snap.network; }
+      if (snap.gpus !== undefined && snap.gpus !== null) { lastState.gpus = snap.gpus; }
+
+      var ts = snap.timestamp_ms || (new Date()).getTime();
+      maxTs = ts;
+      if (minTs === null) {
+        minTs = ts;
+      }
+
+      if (lastState.cpu) {
+        pushPoint("cpu.usage", "", "%", ts, lastState.cpu.total_usage_percent);
+        pushPoint("cpu.temperature", "", "°C", ts, lastState.cpu.temperature_celsius);
+      }
+      if (lastState.memory) {
+        pushPoint("memory.usage_percent", "", "%", ts, lastState.memory.usage_percent);
+      }
+      if (lastState.disk) {
+        pushPoint("disk.read_speed", "disk:total", "bytes/sec", ts, lastState.disk.read_bytes_per_sec);
+        pushPoint("disk.write_speed", "disk:total", "bytes/sec", ts, lastState.disk.write_bytes_per_sec);
+      }
+      if (lastState.network) {
+        var totalRx = 0;
+        var totalTx = 0;
+        var hasRx = false;
+        var hasTx = false;
+        for (var i = 0; i < lastState.network.length; i++) {
+          var iface = lastState.network[i];
+          var netSrc = "net:" + iface.name;
+          pushPoint("network.download_speed", netSrc, "bytes/sec", ts, iface.rx_bytes_per_sec);
+          pushPoint("network.upload_speed", netSrc, "bytes/sec", ts, iface.tx_bytes_per_sec);
+          if (iface.rx_bytes_per_sec !== null && iface.rx_bytes_per_sec !== undefined) {
+            totalRx += iface.rx_bytes_per_sec;
+            hasRx = true;
+          }
+          if (iface.tx_bytes_per_sec !== null && iface.tx_bytes_per_sec !== undefined) {
+            totalTx += iface.tx_bytes_per_sec;
+            hasTx = true;
+          }
+        }
+        pushPoint("network.download_speed", "net:total", "bytes/sec", ts, hasRx ? totalRx : null);
+        pushPoint("network.upload_speed", "net:total", "bytes/sec", ts, hasTx ? totalTx : null);
+      }
+      if (lastState.gpus) {
+        for (var g = 0; g < lastState.gpus.length; g++) {
+          var gpu = lastState.gpus[g];
+          var gpuSrc = "gpu:" + gpu.id;
+          pushPoint("gpu.usage", gpuSrc, "%", ts, gpu.utilization_percent);
+          pushPoint("gpu.temperature", gpuSrc, "°C", ts, gpu.temperature_celsius);
+        }
+      }
+    }
+
+    function getSeries(metricKey, source) {
+      var key = metricKey + "|" + (source || "");
+      return seriesMap[key] || null;
+    }
+
+    function getSourcesByPrefix(prefix) {
+      var out = [];
+      for (var k in seriesMap) {
+        if (Object.prototype.hasOwnProperty.call(seriesMap, k)) {
+          var src = seriesMap[k].source;
+          if (src && src.indexOf(prefix) === 0 && out.indexOf(src) === -1) {
+            out.push(src);
+          }
+        }
+      }
+      return out;
+    }
+
+    function getWindowBounds() {
+      var to = maxTs || (new Date()).getTime();
+      var from = to - (limit * 1000);
+      return { fromMs: from, toMs: to };
+    }
+
+    return {
+      pushSnapshot: pushSnapshot,
+      getSeries: getSeries,
+      getSourcesByPrefix: getSourcesByPrefix,
+      getWindowBounds: getWindowBounds
+    };
+  }
+
   global.MintDeckCharts = {
     formatValue: formatValue,
     formatTimeLabel: formatTimeLabel,
     summarizeSeries: summarizeSeries,
     renderLineChart: renderLineChart,
-    attachHover: attachHover
+    attachHover: attachHover,
+    createLiveRingBuffer: createLiveRingBuffer
   };
 })(window);
