@@ -486,20 +486,77 @@ The response may contain additional fields for GPU, disk, fan, process, and syst
 
 #### GET `/api/v1/monitoring/history`
 
-Returns historical monitoring data.
+Returns historical monitoring data across the 24-hour `60s` roll-up / `10s` split boundary.
 
-Permission: `Viewer`.
+Permission: `Viewer` or `Controller` (`Authorization: Bearer <TOKEN>`).
 
 Query parameters:
 
-- `metric`: metric identifier.
-- `from`: start timestamp.
-- `to`: end timestamp.
-- `interval`: requested aggregation interval.
+- `from` (required): start timestamp in UTC Unix milliseconds (`from < to`, non-negative, not in the future).
+- `to` (required): end timestamp in UTC Unix milliseconds (`to - from <= 7 days`, `to <= now + 60_000`).
+- `series` (required unless `metric` is provided): comma-separated list of `metric_key` or `metric_key|source` (1 to 8 series per request, e.g. `cpu.usage,disk.read_speed|disk:total,network.download_speed|net:eth0`).
+- `metric` + optional `source`: shorthand for a single series when `series` is omitted.
 
-The API must enforce the configured seven-day retention limit.
+Strict 14-metric allowlist:
 
-Large historical responses must be limited or paginated.
+- `cpu.usage`, `cpu.frequency`, `cpu.temperature` (`source`: `""`)
+- `memory.used`, `memory.total`, `memory.usage_percent` (`source`: `""`)
+- `gpu.usage`, `gpu.temperature`, `gpu.vram_used`, `gpu.vram_total` (`source`: `"gpu:<id>"`)
+- `disk.read_speed`, `disk.write_speed` (`source`: `"disk:total"`)
+- `network.download_speed`, `network.upload_speed` (`source`: `"net:total"` or `"net:<if_name>"`)
+
+Downsampling & limits:
+
+- Enforces the 7-day retention window (`MAX_HISTORY_RANGE_MS = 604_800_000`).
+- Maximum **8** `(metric_key, source)` series per request (`400 BAD_REQUEST` otherwise).
+- Each series is deterministically downsampled to at most **500** points (`max_points_per_series: 500`, `downsampled: true` when reduced), preserving `sample_count`-weighted `avg_value`, true `min_value`/`max_value`, and derived `status` (`ok`, `partial`, `error`).
+
+Response envelope:
+
+```json
+{
+  "success": true,
+  "data": {
+    "from_ms": 1795600000000,
+    "to_ms": 1795603600000,
+    "max_points_per_series": 500,
+    "series": [
+      {
+        "metric_key": "cpu.usage",
+        "source": "",
+        "unit": "%",
+        "downsampled": false,
+        "points": [
+          {
+            "recorded_at": 1795600000000,
+            "avg_value": 24.5,
+            "min_value": 18.0,
+            "max_value": 34.2,
+            "sample_count": 10,
+            "error_count": 0,
+            "bucket_secs": 10,
+            "status": "ok"
+          }
+        ]
+      }
+    ]
+  },
+  "error": null,
+  "timestamp": 1795603600123
+}
+```
+
+#### GET `/api/v1/monitoring/history/sources`
+
+Discovers distinct `(metric_key, source, unit)` series available within `[from, to]`.
+
+Permission: `Viewer` or `Controller` (`Authorization: Bearer <TOKEN>`).
+
+Query parameters: `from`, `to` (UTC Unix milliseconds, max 7 days).
+
+#### GET `/dashboard/js/charts.js`
+
+Serves the static pure-ES5 2D Canvas chart engine (`application/javascript; charset=utf-8`) shared by the desktop UI and the iOS 9 Safari-compatible LAN dashboard.
 
 ## 5. WebSocket API
 

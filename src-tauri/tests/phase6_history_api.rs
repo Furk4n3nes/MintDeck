@@ -5,11 +5,12 @@ use std::fs;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio_util::sync::CancellationToken;
 
 use mintdeck_lib::database::connection::DATABASE_FILE_NAME;
 use mintdeck_lib::database::repositories::monitoring_history_repository::{
@@ -17,7 +18,8 @@ use mintdeck_lib::database::repositories::monitoring_history_repository::{
 };
 use mintdeck_lib::database::Database;
 use mintdeck_lib::devices::DevicePairingService;
-use mintdeck_lib::monitoring::MonitoringService;
+use mintdeck_lib::monitoring::history::{run_retention_at, run_rollup_at};
+use mintdeck_lib::monitoring::{MonitoringHistoryService, MonitoringService};
 use mintdeck_lib::security::auth::{pepper_path_for_db, HostPepper, RemoteRole};
 use mintdeck_lib::server::{ServerLimits, ServerManager};
 
@@ -262,6 +264,174 @@ async fn history_rest_endpoints_enforce_auth_validation_split_query_and_downsamp
     let text = String::from_utf8_lossy(&raw);
     assert!(text.starts_with("HTTP/1.1 200 OK"));
     assert!(text.contains("MintDeckCharts"));
+
+    manager.stop().await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn history_end_to_end_collect_flush_query_and_5_concurrent_clients() {
+    let dir = unique_temp_dir("e2e-5clients");
+    let db_path = dir.join(DATABASE_FILE_NAME);
+    let db = Arc::new(Database::initialize_at(db_path.clone()).expect("init db"));
+    let pepper = HostPepper::load_or_create_at(&pepper_path_for_db(&db_path)).expect("pepper");
+    let pairing = Arc::new(DevicePairingService::new(Arc::clone(&db), pepper).expect("pairing"));
+    let monitoring = Arc::new(MonitoringService::new());
+    let history_svc = Arc::new(MonitoringHistoryService::new(Arc::clone(&db)));
+
+    // 1. Collect live samples via MonitoringService -> MonitoringHistoryService and flush on shutdown.
+    let token = CancellationToken::new();
+    assert!(
+        history_svc
+            .start_if_enabled(true, &monitoring, token.clone())
+            .await
+    );
+    assert!(
+        monitoring
+            .start_if_enabled(true, Duration::from_millis(60), token.clone())
+            .await
+    );
+    tokio::time::sleep(Duration::from_millis(220)).await;
+    token.cancel();
+    monitoring.wait_stopped().await;
+    history_svc.shutdown_and_wait().await;
+
+    // 2. Seed >7d expired + >24h 10s records and run retention + roll-up relative to now.
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let aligned_now = (now_ms / 60_000) * 60_000;
+    let old_8d = aligned_now - 8 * 24 * 60 * 60 * 1_000;
+    let old_30h = aligned_now - 30 * 60 * 60 * 1_000;
+
+    db.with_connection(|c| {
+        upsert_batch(
+            c,
+            &[
+                HistoryRecordInput {
+                    metric_key: "memory.used".to_string(),
+                    source: String::new(),
+                    avg_value: Some(100.0),
+                    min_value: Some(100.0),
+                    max_value: Some(100.0),
+                    sample_count: 10,
+                    error_count: 0,
+                    bucket_secs: 10,
+                    unit: Some("bytes".to_string()),
+                    status: HistoryBucketStatus::Ok,
+                    recorded_at: old_8d,
+                },
+                HistoryRecordInput {
+                    metric_key: "memory.used".to_string(),
+                    source: String::new(),
+                    avg_value: Some(2_000.0),
+                    min_value: Some(1_500.0),
+                    max_value: Some(2_500.0),
+                    sample_count: 10,
+                    error_count: 0,
+                    bucket_secs: 10,
+                    unit: Some("bytes".to_string()),
+                    status: HistoryBucketStatus::Ok,
+                    recorded_at: old_30h,
+                },
+            ],
+        )
+    })
+    .unwrap();
+
+    let ret_rep = run_retention_at(&db, now_ms, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(ret_rep.rows_deleted, 1);
+
+    let roll_rep = run_rollup_at(&db, now_ms).await.unwrap();
+    assert!(roll_rep.buckets_upserted >= 1);
+
+    // 3. Pair 3 Viewers + 2 Controllers (5 concurrent clients).
+    let mut tokens = Vec::with_capacity(5);
+    for idx in 0..5 {
+        let role = if idx < 3 {
+            RemoteRole::Viewer
+        } else {
+            RemoteRole::Controller
+        };
+        let role_str = if idx < 3 { "Viewer" } else { "Controller" };
+        let dev_id = format!("dev_e2e_{idx}");
+        let secret = format!("secret_e2e_client_{idx:02}_012345");
+        let req = pairing
+            .create_pairing_request(&dev_id, role_str, &secret, "test")
+            .unwrap();
+        pairing.approve_pairing(&req.request_id, role).unwrap();
+        tokens.push(
+            pairing
+                .claim_pairing(&req.request_id, &secret)
+                .unwrap()
+                .token,
+        );
+    }
+
+    let manager = ServerManager::with_all_services(
+        0,
+        "lo-test".to_string(),
+        ServerLimits::default(),
+        Some(Arc::clone(&pairing)),
+        Some(Arc::clone(&monitoring)),
+        Some(Arc::clone(&db)),
+    );
+    let snap = manager
+        .start_on_address(Ipv4Addr::LOCALHOST, 0, "lo-test", "lo-test")
+        .await
+        .expect("start server");
+    let port = snap.configured_port;
+
+    let from_ms = old_30h;
+    let to_ms = now_ms + 5_000;
+    let hist_path =
+        format!("/api/v1/monitoring/history?from={from_ms}&to={to_ms}&series=memory.used");
+    let src_path = format!("/api/v1/monitoring/history/sources?from={from_ms}&to={to_ms}");
+
+    let mut handles = Vec::with_capacity(5);
+    for tok in tokens {
+        let hp = hist_path.clone();
+        let sp = src_path.clone();
+        handles.push(tokio::spawn(async move {
+            let (st_h, j_h) = send_http_get(port, &hp, Some(&tok)).await;
+            let (st_s, j_s) = send_http_get(port, &sp, Some(&tok)).await;
+            (st_h, j_h, st_s, j_s)
+        }));
+    }
+
+    let mut expected_point_count = None;
+    for h in handles {
+        let (st_h, j_h, st_s, j_s) = h.await.expect("client join");
+        assert_eq!(st_h, 200);
+        assert_eq!(j_h["success"], true);
+        let pts = j_h["data"]["series"][0]["points"].as_array().unwrap();
+        // Includes at least the >24h 60s roll-up AND the live flushed 10s bucket, never the 8d expired row.
+        assert!(
+            pts.len() >= 2,
+            "expected >=2 split points, got {}",
+            pts.len()
+        );
+        assert_eq!(pts[0]["recorded_at"], old_30h);
+        assert_eq!(pts[0]["bucket_secs"], 60);
+        assert_eq!(pts.last().unwrap()["bucket_secs"], 10);
+
+        if let Some(prev_len) = expected_point_count {
+            assert_eq!(pts.len(), prev_len);
+        } else {
+            expected_point_count = Some(pts.len());
+        }
+
+        assert_eq!(st_s, 200);
+        assert_eq!(j_s["success"], true);
+        assert!(j_s["data"]["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["metric_key"] == "memory.used"));
+    }
 
     manager.stop().await;
     let _ = fs::remove_dir_all(&dir);
