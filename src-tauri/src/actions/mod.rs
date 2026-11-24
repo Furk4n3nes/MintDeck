@@ -1,4 +1,9 @@
-//! Controlled action execution engine and in-memory confirmation registry module.
-//!
-//! Reserved for Phase 10 (Action Engine).
-//! No placeholder functionality is implemented in Phase 1.
+//! Controlled action execution engine and RAM-only confirmation registry
+//! (Phase 7.1).
+
+pub mod confirmation;
+
+pub use confirmation::{
+    ConfirmationError, ConfirmationOutcomeKind, PendingConfirmationEntry,
+    PendingConfirmationRegistry,
+};

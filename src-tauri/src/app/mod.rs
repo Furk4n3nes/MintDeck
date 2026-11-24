@@ -12,6 +12,7 @@ use tauri::{AppHandle, Manager};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 
+use crate::actions::PendingConfirmationRegistry;
 use crate::app::lifecycle::{LifecycleCoordinator, ShutdownReport, WindowCloseDecision};
 use crate::database::Database;
 use crate::devices::DevicePairingService;
@@ -85,6 +86,7 @@ pub struct AppState {
     pairing: Arc<DevicePairingService>,
     monitoring: Arc<MonitoringService>,
     monitoring_history: Arc<MonitoringHistoryService>,
+    pending_confirmations: Arc<PendingConfirmationRegistry>,
     server: Arc<ServerManager>,
     background_shutdown: CancellationToken,
 }
@@ -112,6 +114,8 @@ impl AppState {
         let pairing = Arc::new(DevicePairingService::new(Arc::clone(&database), pepper)?);
         let monitoring = Arc::new(MonitoringService::new());
         let monitoring_history = Arc::new(MonitoringHistoryService::new(Arc::clone(&database)));
+        let pending_confirmations =
+            Arc::new(PendingConfirmationRegistry::new(Arc::clone(&database)));
 
         let info = AppInfo {
             name: "MintDeck",
@@ -143,6 +147,7 @@ impl AppState {
             pairing,
             monitoring,
             monitoring_history,
+            pending_confirmations,
             server,
             background_shutdown: CancellationToken::new(),
         })
@@ -170,6 +175,10 @@ impl AppState {
 
     pub fn monitoring_history(&self) -> Arc<MonitoringHistoryService> {
         Arc::clone(&self.monitoring_history)
+    }
+
+    pub fn pending_confirmations(&self) -> Arc<PendingConfirmationRegistry> {
+        Arc::clone(&self.pending_confirmations)
     }
 
     pub fn server(&self) -> Arc<ServerManager> {
@@ -300,10 +309,16 @@ pub fn request_async_shutdown(app_handle: AppHandle, reason: &'static str) {
     let pairing = state.pairing();
     let monitoring = state.monitoring();
     let monitoring_history = state.monitoring_history();
+    let pending_confirmations = state.pending_confirmations();
     let lifecycle = state.lifecycle_arc();
     let database = state.database_arc();
 
     tauri::async_runtime::spawn(async move {
+        // 0. Cancel all in-memory pending dangerous-action confirmations immediately
+        //    and persist terminal `cancelled` + `audit_logs` records.
+        let confirm_cancel = Arc::clone(&pending_confirmations);
+        let _ = tokio::task::spawn_blocking(move || confirm_cancel.cancel_all_on_shutdown()).await;
+
         // 1. Stop central monitoring collector first so no new ticks are produced.
         monitoring.wait_stopped().await;
 

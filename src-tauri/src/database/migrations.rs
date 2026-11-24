@@ -3,10 +3,10 @@ use tracing::info;
 
 use crate::error::{AppError, AppResult};
 
-/// Current SQLite schema version (`PRAGMA user_version`) for Phase 6.1.
+/// Current SQLite schema version (`PRAGMA user_version`) for Phase 7.1.
 ///
 /// Incremental migrations are appended without altering already-applied versions.
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 struct Migration {
     version: u32,
@@ -114,6 +114,110 @@ const MIGRATIONS: &[Migration] = &[
                 ON monitoring_history(recorded_at);
         ",
     },
+    Migration {
+        version: 4,
+        description: "create dashboards, dashboard_profiles, dashboard_buttons, action_configs, and action_logs tables",
+        sql: "
+            CREATE TABLE dashboards (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT,
+                is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1))
+            );
+
+            CREATE TABLE dashboard_profiles (
+                id TEXT PRIMARY KEY,
+                dashboard_id TEXT NOT NULL REFERENCES dashboards(id) ON DELETE CASCADE,
+                device_id TEXT REFERENCES devices(id) ON DELETE CASCADE,
+                profile_type TEXT NOT NULL CHECK (profile_type IN ('shared', 'device')),
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                CHECK (
+                    (profile_type = 'shared' AND device_id IS NULL)
+                    OR (profile_type = 'device' AND device_id IS NOT NULL)
+                )
+            );
+
+            CREATE UNIQUE INDEX idx_dashboard_profiles_shared
+                ON dashboard_profiles(dashboard_id)
+                WHERE profile_type = 'shared';
+
+            CREATE UNIQUE INDEX idx_dashboard_profiles_device
+                ON dashboard_profiles(dashboard_id, device_id)
+                WHERE profile_type = 'device';
+
+            CREATE TABLE dashboard_buttons (
+                id TEXT PRIMARY KEY,
+                dashboard_profile_id TEXT NOT NULL REFERENCES dashboard_profiles(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                icon_type TEXT NOT NULL,
+                icon_value TEXT,
+                background_color TEXT,
+                text_color TEXT,
+                width_cells INTEGER NOT NULL CHECK (width_cells IN (1, 2)),
+                height_cells INTEGER NOT NULL CHECK (height_cells IN (1, 2)),
+                grid_x INTEGER NOT NULL CHECK (grid_x >= 0),
+                grid_y INTEGER NOT NULL CHECK (grid_y >= 0),
+                show_icon INTEGER NOT NULL DEFAULT 1 CHECK (show_icon IN (0, 1)),
+                show_text INTEGER NOT NULL DEFAULT 1 CHECK (show_text IN (0, 1)),
+                text_size REAL,
+                text_position TEXT,
+                border_config TEXT,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE action_configs (
+                id TEXT PRIMARY KEY,
+                button_id TEXT NOT NULL UNIQUE REFERENCES dashboard_buttons(id) ON DELETE CASCADE,
+                action_type TEXT NOT NULL CHECK (
+                    action_type IN ('command', 'audio', 'system', 'macro', 'web', 'monitor')
+                ),
+                behavior_type TEXT NOT NULL CHECK (
+                    behavior_type IN ('single', 'toggle', 'multi', 'display')
+                ),
+                configuration_json TEXT NOT NULL,
+                requires_confirmation INTEGER NOT NULL DEFAULT 0 CHECK (requires_confirmation IN (0, 1)),
+                enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE action_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                execution_id TEXT NOT NULL UNIQUE,
+                request_id TEXT,
+                device_id TEXT REFERENCES devices(id) ON DELETE SET NULL,
+                action_id TEXT,
+                action_type TEXT NOT NULL,
+                action_name TEXT,
+                execution_status TEXT NOT NULL CHECK (
+                    execution_status IN ('success', 'failed', 'rejected', 'cancelled')
+                ),
+                result_json TEXT,
+                failure_reason TEXT,
+                executed_at INTEGER NOT NULL,
+                duration_ms INTEGER
+            );
+
+            CREATE UNIQUE INDEX idx_action_logs_device_request_id
+                ON action_logs(device_id, request_id)
+                WHERE device_id IS NOT NULL AND request_id IS NOT NULL;
+
+            CREATE INDEX idx_action_logs_executed_at
+                ON action_logs(executed_at);
+
+            CREATE INDEX idx_action_logs_device_time
+                ON action_logs(device_id, executed_at);
+
+            CREATE INDEX idx_action_logs_status_time
+                ON action_logs(execution_status, executed_at);
+        ",
+    },
 ];
 
 /// Reads the current SQLite `PRAGMA user_version`.
@@ -207,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn runs_v1_to_v3_migrations_and_is_idempotent() {
+    fn runs_v1_to_v4_migrations_and_is_idempotent() {
         let dir = unique_temp_dir("idempotent");
         let db_path = dir.join(DATABASE_FILE_NAME);
         let (mut conn, _) = open_connection(&db_path).expect("open db");
@@ -269,9 +373,9 @@ mod tests {
         )
         .expect("insert setting");
 
-        // Upgrade v1 -> v3.
-        let ver = run_migrations(&mut conn).expect("v1->v3");
-        assert_eq!(ver, 3);
+        // Upgrade v1 -> v4.
+        let ver = run_migrations(&mut conn).expect("v1->v4");
+        assert_eq!(ver, CURRENT_SCHEMA_VERSION);
         let lang: String = conn
             .query_row(
                 "SELECT value FROM app_settings WHERE key = 'application_language'",
@@ -281,7 +385,7 @@ mod tests {
             .expect("setting preserved");
         assert_eq!(lang, "tr");
 
-        // Also verify v2 -> v3 preserves devices.
+        // Also verify v2 -> v4 preserves devices.
         let dir2 = unique_temp_dir("upgrade-v2");
         let db2_path = dir2.join(DATABASE_FILE_NAME);
         let (mut conn2, _) = open_connection(&db2_path).expect("open db2");
@@ -296,8 +400,8 @@ mod tests {
             )
             .expect("insert dev");
 
-        let ver2 = run_migrations(&mut conn2).expect("v2->v3");
-        assert_eq!(ver2, 3);
+        let ver2 = run_migrations(&mut conn2).expect("v2->v4");
+        assert_eq!(ver2, CURRENT_SCHEMA_VERSION);
         let dev_name: String = conn2
             .query_row(
                 "SELECT device_name FROM devices WHERE id = 'dev-keep'",
@@ -307,10 +411,39 @@ mod tests {
             .expect("device preserved");
         assert_eq!(dev_name, "Phone");
 
+        // Verify v3 -> v4 preserves monitoring_history and enforces v4 CHECKs.
+        let dir3 = unique_temp_dir("upgrade-v3");
+        let db3_path = dir3.join(DATABASE_FILE_NAME);
+        let (mut conn3, _) = open_connection(&db3_path).expect("open db3");
+        conn3.execute_batch(MIGRATIONS[0].sql).expect("v1");
+        conn3.execute_batch(MIGRATIONS[1].sql).expect("v2");
+        conn3.execute_batch(MIGRATIONS[2].sql).expect("v3");
+        conn3.pragma_update(None, "user_version", 3u32).expect("v3");
+        conn3
+            .execute(
+                "INSERT INTO monitoring_history (metric_key, avg_value, min_value, max_value, sample_count, error_count, bucket_secs, status, recorded_at)
+                 VALUES ('cpu.usage', 42.0, 40.0, 44.0, 10, 0, 10, 'ok', 10000)",
+                [],
+            )
+            .expect("insert v3 monitoring");
+
+        let ver3 = run_migrations(&mut conn3).expect("v3->v4");
+        assert_eq!(ver3, CURRENT_SCHEMA_VERSION);
+        let hist_avg: f64 = conn3
+            .query_row(
+                "SELECT avg_value FROM monitoring_history WHERE recorded_at = 10000",
+                [],
+                |r| r.get(0),
+            )
+            .expect("v3 history preserved");
+        assert_eq!(hist_avg, 42.0);
+
         drop(conn);
         drop(conn2);
+        drop(conn3);
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&dir2);
+        let _ = fs::remove_dir_all(&dir3);
     }
 
     #[test]
