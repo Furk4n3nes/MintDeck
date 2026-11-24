@@ -29,6 +29,9 @@ pub enum AppError {
     #[error("security error: {0}")]
     Security(String),
 
+    #[error("unsupported error: {0}")]
+    Unsupported(String),
+
     #[error("network error: {0}")]
     Network(String),
 
@@ -75,6 +78,10 @@ impl From<&AppError> for IpcError {
             AppError::Security(_) => Self {
                 code: "SECURITY_ERROR",
                 message: "A local certificate or security subsystem error occurred.".to_string(),
+            },
+            AppError::Unsupported(msg) => Self {
+                code: "UNSUPPORTED",
+                message: msg.clone(),
             },
             AppError::Network(msg) => Self {
                 code: "NETWORK_ERROR",
