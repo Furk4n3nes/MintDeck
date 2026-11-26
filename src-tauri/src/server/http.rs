@@ -19,7 +19,7 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Request, State};
+use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -27,18 +27,27 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use tower_http::limit::RequestBodyLimitLayer;
 use tracing::warn;
 
+use crate::actions::{ActionEngine, ActionExecuteOutcome, ActionExecuteRequest};
+use crate::database::repositories::action_logs_repository::find_by_execution_id_for_device;
+use crate::database::repositories::dashboards_repository::{
+    find_action_by_id, find_action_for_button, list_dashboards,
+    resolve_active_dashboard_for_device, resolve_dashboard_by_id_for_device,
+};
+use crate::database::repositories::devices_repository::insert_audit_log;
 use crate::database::Database;
-use crate::devices::DevicePairingService;
-use crate::error::AppError;
+use crate::devices::{AuthenticatedDevice, DevicePairingService};
+use crate::error::{AppError, AppResult};
 use crate::monitoring::{
     list_monitoring_history_sources, query_monitoring_history, HistorySeriesRequest,
     MonitoringService,
 };
-use crate::server::ws;
+use crate::security::auth::RemoteRole;
+use crate::server::{ws, ActionResultBroadcast};
 
 /// Maximum allowed HTTP request body size (64 KiB).
 pub const MAX_HTTP_BODY_BYTES: usize = 65_536;
@@ -66,7 +75,10 @@ pub struct HttpServerState {
     pub pairing: Option<Arc<DevicePairingService>>,
     pub monitoring: Option<Arc<MonitoringService>>,
     pub database: Option<Arc<Database>>,
+    pub action_engine: Option<Arc<ActionEngine>>,
+    pub action_result_tx: broadcast::Sender<ActionResultBroadcast>,
     pub on_pairing_changed: Option<PairingChangeCallback>,
+    pub on_confirmation_required: Option<PairingChangeCallback>,
 }
 
 impl HttpServerState {
@@ -79,7 +91,10 @@ impl HttpServerState {
         pairing: Option<Arc<DevicePairingService>>,
         monitoring: Option<Arc<MonitoringService>>,
         database: Option<Arc<Database>>,
+        action_engine: Option<Arc<ActionEngine>>,
+        action_result_tx: broadcast::Sender<ActionResultBroadcast>,
         on_pairing_changed: Option<PairingChangeCallback>,
+        on_confirmation_required: Option<PairingChangeCallback>,
     ) -> Self {
         let expected_host = format!("{bind_ip}:{port}");
         let expected_origin = format!("http://{expected_host}");
@@ -93,12 +108,21 @@ impl HttpServerState {
             pairing,
             monitoring,
             database,
+            action_engine,
+            action_result_tx,
             on_pairing_changed,
+            on_confirmation_required,
         }
     }
 
     pub fn notify_pairing_changed(&self) {
         if let Some(cb) = &self.on_pairing_changed {
+            cb();
+        }
+    }
+
+    pub fn notify_confirmation_required(&self) {
+        if let Some(cb) = &self.on_confirmation_required {
             cb();
         }
     }
@@ -149,6 +173,18 @@ pub fn build_router(state: Arc<HttpServerState>) -> Router {
             "/api/v1/monitoring/history/sources",
             get(monitoring_history_sources_handler),
         )
+        .route("/api/v1/dashboards", get(dashboards_list_handler))
+        .route("/api/v1/dashboards/active", get(dashboards_active_handler))
+        .route(
+            "/api/v1/dashboards/{dashboard_id}",
+            get(dashboard_by_id_handler),
+        )
+        .route(
+            "/api/v1/dashboards/{dashboard_id}/buttons/{button_id}/execute",
+            post(button_execute_handler),
+        )
+        .route("/api/v1/actions/execute", post(action_execute_handler))
+        .route("/api/v1/actions/{execution_id}", get(action_status_handler))
         .fallback(not_found_handler)
         .layer(RequestBodyLimitLayer::new(MAX_HTTP_BODY_BYTES))
         .layer(middleware::from_fn(request_timeout_middleware))
@@ -714,4 +750,341 @@ fn error_json(status: StatusCode, code: &str, message: &str) -> Response {
         })),
     )
         .into_response()
+}
+
+fn authenticate_device_bearer(
+    state: &HttpServerState,
+    headers: &HeaderMap,
+) -> Result<AuthenticatedDevice, Box<Response>> {
+    let Some(pairing) = &state.pairing else {
+        return Err(Box::new(history_envelope_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "Authentication service unavailable",
+        )));
+    };
+    let Some(token) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+    else {
+        return Err(Box::new(history_envelope_error(
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHORIZED",
+            "Missing or invalid Authorization Bearer token",
+        )));
+    };
+    pairing.authenticate_token(token, None).map_err(|_| {
+        Box::new(history_envelope_error(
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHORIZED",
+            "Invalid or revoked device token",
+        ))
+    })
+}
+
+async fn dashboards_list_handler(
+    State(state): State<Arc<HttpServerState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = authenticate_device_bearer(&state, &headers) {
+        return *resp;
+    }
+    let Some(db) = &state.database else {
+        return history_envelope_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "Database unavailable",
+        );
+    };
+    let db = Arc::clone(db);
+    let res = tokio::task::spawn_blocking(move || db.with_connection(|c| list_dashboards(c))).await;
+    match res {
+        Ok(Ok(list)) => history_envelope_ok(json!({ "dashboards": list })),
+        _ => history_envelope_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Failed to list dashboards",
+        ),
+    }
+}
+
+async fn dashboards_active_handler(
+    State(state): State<Arc<HttpServerState>>,
+    headers: HeaderMap,
+) -> Response {
+    let dev = match authenticate_device_bearer(&state, &headers) {
+        Ok(d) => d,
+        Err(resp) => return *resp,
+    };
+    let Some(db) = &state.database else {
+        return history_envelope_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "Database unavailable",
+        );
+    };
+    let db = Arc::clone(db);
+    let dev_id = dev.device_id;
+    let res = tokio::task::spawn_blocking(move || {
+        db.with_connection(|c| resolve_active_dashboard_for_device(c, &dev_id))
+    })
+    .await;
+    match res {
+        Ok(Ok(resolved)) => history_envelope_ok(resolved),
+        _ => history_envelope_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Failed to resolve active dashboard",
+        ),
+    }
+}
+
+async fn dashboard_by_id_handler(
+    State(state): State<Arc<HttpServerState>>,
+    headers: HeaderMap,
+    AxumPath(dashboard_id): AxumPath<String>,
+) -> Response {
+    let dev = match authenticate_device_bearer(&state, &headers) {
+        Ok(d) => d,
+        Err(resp) => return *resp,
+    };
+    let Some(db) = &state.database else {
+        return history_envelope_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "Database unavailable",
+        );
+    };
+    let db = Arc::clone(db);
+    let dev_id = dev.device_id;
+    let res = tokio::task::spawn_blocking(move || {
+        db.with_connection(|c| resolve_dashboard_by_id_for_device(c, &dashboard_id, Some(&dev_id)))
+    })
+    .await;
+    match res {
+        Ok(Ok(Some(resolved))) => history_envelope_ok(resolved),
+        Ok(Ok(None)) => {
+            history_envelope_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Dashboard not found")
+        }
+        _ => history_envelope_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Failed to load dashboard",
+        ),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ExecuteButtonBody {
+    request_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExecuteActionBody {
+    action_id: String,
+    request_id: Option<String>,
+}
+
+async fn button_execute_handler(
+    State(state): State<Arc<HttpServerState>>,
+    headers: HeaderMap,
+    AxumPath((dashboard_id, button_id)): AxumPath<(String, String)>,
+    Json(body): Json<ExecuteButtonBody>,
+) -> Response {
+    let dev = match authenticate_device_bearer(&state, &headers) {
+        Ok(d) => d,
+        Err(resp) => return *resp,
+    };
+    let (Some(db), Some(engine)) = (&state.database, &state.action_engine) else {
+        return history_envelope_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "Action engine unavailable",
+        );
+    };
+    if dev.role != RemoteRole::Controller {
+        let db_audit = Arc::clone(db);
+        let dev_id = dev.device_id.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let now_ms = envelope_timestamp_ms();
+            let _ = db_audit.with_connection(|c| {
+                insert_audit_log(
+                    c,
+                    "action_execute_forbidden",
+                    "remote_device",
+                    Some(&dev_id),
+                    "viewer role attempted button execute over REST",
+                    now_ms,
+                )
+            });
+        })
+        .await;
+        return history_envelope_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "Controller role required to execute actions",
+        );
+    }
+
+    let db = Arc::clone(db);
+    let engine = Arc::clone(engine);
+    let dev_id = dev.device_id;
+    let role = dev.role;
+    let res = tokio::task::spawn_blocking(move || {
+        let action = db
+            .with_connection(|c| find_action_for_button(c, &dashboard_id, &button_id, &dev_id))?
+            .ok_or_else(|| AppError::Validation("button or action not found".to_string()))?;
+        engine.execute_request(ActionExecuteRequest {
+            device_id: dev_id,
+            role,
+            request_id: body.request_id,
+            action,
+        })
+    })
+    .await;
+
+    map_execute_outcome(&state, res)
+}
+
+async fn action_execute_handler(
+    State(state): State<Arc<HttpServerState>>,
+    headers: HeaderMap,
+    Json(body): Json<ExecuteActionBody>,
+) -> Response {
+    let dev = match authenticate_device_bearer(&state, &headers) {
+        Ok(d) => d,
+        Err(resp) => return *resp,
+    };
+    let (Some(db), Some(engine)) = (&state.database, &state.action_engine) else {
+        return history_envelope_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "Action engine unavailable",
+        );
+    };
+    if dev.role != RemoteRole::Controller {
+        let db_audit = Arc::clone(db);
+        let dev_id = dev.device_id.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let now_ms = envelope_timestamp_ms();
+            let _ = db_audit.with_connection(|c| {
+                insert_audit_log(
+                    c,
+                    "action_execute_forbidden",
+                    "remote_device",
+                    Some(&dev_id),
+                    "viewer role attempted action execute over REST",
+                    now_ms,
+                )
+            });
+        })
+        .await;
+        return history_envelope_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "Controller role required to execute actions",
+        );
+    }
+
+    let db = Arc::clone(db);
+    let engine = Arc::clone(engine);
+    let dev_id = dev.device_id;
+    let role = dev.role;
+    let res = tokio::task::spawn_blocking(move || {
+        let action = db
+            .with_connection(|c| find_action_by_id(c, &body.action_id))?
+            .ok_or_else(|| AppError::Validation("action_id not found".to_string()))?;
+        engine.execute_request(ActionExecuteRequest {
+            device_id: dev_id,
+            role,
+            request_id: body.request_id,
+            action,
+        })
+    })
+    .await;
+
+    map_execute_outcome(&state, res)
+}
+
+fn map_execute_outcome(
+    state: &HttpServerState,
+    res: Result<AppResult<ActionExecuteOutcome>, tokio::task::JoinError>,
+) -> Response {
+    match res {
+        Ok(Ok(outcome)) => {
+            if matches!(outcome, ActionExecuteOutcome::PendingConfirmation { .. }) {
+                state.notify_confirmation_required();
+            }
+            history_envelope_ok(outcome)
+        }
+        Ok(Err(AppError::Security(msg))) => {
+            history_envelope_error(StatusCode::FORBIDDEN, "FORBIDDEN", &msg)
+        }
+        Ok(Err(AppError::Validation(msg))) => {
+            history_envelope_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", &msg)
+        }
+        Ok(Err(AppError::Unsupported(msg))) => {
+            history_envelope_error(StatusCode::UNPROCESSABLE_ENTITY, "UNSUPPORTED", &msg)
+        }
+        _ => history_envelope_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Failed to execute action",
+        ),
+    }
+}
+
+async fn action_status_handler(
+    State(state): State<Arc<HttpServerState>>,
+    headers: HeaderMap,
+    AxumPath(execution_id): AxumPath<String>,
+) -> Response {
+    let dev = match authenticate_device_bearer(&state, &headers) {
+        Ok(d) => d,
+        Err(resp) => return *resp,
+    };
+    if dev.role != RemoteRole::Controller {
+        return history_envelope_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "Controller role required to query action status",
+        );
+    }
+    let Some(db) = &state.database else {
+        return history_envelope_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "Database unavailable",
+        );
+    };
+    let db = Arc::clone(db);
+    let dev_id = dev.device_id;
+    let res = tokio::task::spawn_blocking(move || {
+        db.with_connection(|c| find_by_execution_id_for_device(c, &execution_id, &dev_id))
+    })
+    .await;
+
+    match res {
+        Ok(Ok(Some(rec))) => history_envelope_ok(json!({
+            "execution_id": rec.execution_id,
+            "action_id": rec.action_id,
+            "action_type": rec.action_type,
+            "status": rec.execution_status.as_str(),
+            "result_json": rec.result_json,
+            "failure_reason": rec.failure_reason,
+            "executed_at": rec.executed_at,
+            "duration_ms": rec.duration_ms,
+        })),
+        Ok(Ok(None)) => history_envelope_error(
+            StatusCode::NOT_FOUND,
+            "NOT_FOUND",
+            "Action execution not found for this device",
+        ),
+        _ => history_envelope_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Failed to query action status",
+        ),
+    }
 }

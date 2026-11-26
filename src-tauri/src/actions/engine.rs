@@ -165,6 +165,10 @@ impl ActionEngine {
         }
     }
 
+    pub fn confirmations(&self) -> Arc<PendingConfirmationRegistry> {
+        Arc::clone(&self.confirmations)
+    }
+
     /// Executes or queues a remote action request with strict RBAC,
     /// idempotency, validation, and backend dangerous-action enforcement.
     pub fn execute_request(&self, req: ActionExecuteRequest) -> AppResult<ActionExecuteOutcome> {

@@ -12,7 +12,7 @@ use tauri::{AppHandle, Manager};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 
-use crate::actions::PendingConfirmationRegistry;
+use crate::actions::{ActionEngine, PendingConfirmationRegistry, SystemActionExecutor};
 use crate::app::lifecycle::{LifecycleCoordinator, ShutdownReport, WindowCloseDecision};
 use crate::database::Database;
 use crate::devices::DevicePairingService;
@@ -87,6 +87,7 @@ pub struct AppState {
     monitoring: Arc<MonitoringService>,
     monitoring_history: Arc<MonitoringHistoryService>,
     pending_confirmations: Arc<PendingConfirmationRegistry>,
+    action_engine: Arc<ActionEngine>,
     server: Arc<ServerManager>,
     background_shutdown: CancellationToken,
 }
@@ -116,6 +117,11 @@ impl AppState {
         let monitoring_history = Arc::new(MonitoringHistoryService::new(Arc::clone(&database)));
         let pending_confirmations =
             Arc::new(PendingConfirmationRegistry::new(Arc::clone(&database)));
+        let action_engine = Arc::new(ActionEngine::new(
+            Arc::clone(&database),
+            Arc::clone(&pending_confirmations),
+            Arc::new(SystemActionExecutor),
+        ));
 
         let info = AppInfo {
             name: "MintDeck",
@@ -129,13 +135,14 @@ impl AppState {
                 .unwrap_or_else(|_| "unknown".to_string()),
         };
 
-        let server = Arc::new(ServerManager::with_all_services(
+        let server = Arc::new(ServerManager::with_action_engine(
             loaded_settings.server_port,
             loaded_settings.network_interface.clone(),
             ServerLimits::default(),
             Some(Arc::clone(&pairing)),
             Some(Arc::clone(&monitoring)),
             Some(Arc::clone(&database)),
+            Some(Arc::clone(&action_engine)),
         ));
 
         Ok(Self {
@@ -148,6 +155,7 @@ impl AppState {
             monitoring,
             monitoring_history,
             pending_confirmations,
+            action_engine,
             server,
             background_shutdown: CancellationToken::new(),
         })
@@ -179,6 +187,10 @@ impl AppState {
 
     pub fn pending_confirmations(&self) -> Arc<PendingConfirmationRegistry> {
         Arc::clone(&self.pending_confirmations)
+    }
+
+    pub fn action_engine(&self) -> Arc<ActionEngine> {
+        Arc::clone(&self.action_engine)
     }
 
     pub fn server(&self) -> Arc<ServerManager> {

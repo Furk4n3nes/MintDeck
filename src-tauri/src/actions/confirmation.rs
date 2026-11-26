@@ -31,7 +31,7 @@ use crate::error::{AppError, AppResult};
 /// late competing callers receive `Conflict` rather than `NotFound`.
 const MAX_RESOLVED_HISTORY: usize = 512;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PendingConfirmationEntry {
     pub execution_id: String,
     pub request_id: Option<String>,

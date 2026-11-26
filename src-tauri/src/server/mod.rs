@@ -23,11 +23,12 @@ use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
 use serde::Serialize;
 use tokio::net::TcpListener;
-use tokio::sync::{Mutex as AsyncMutex, Semaphore};
+use tokio::sync::{broadcast, Mutex as AsyncMutex, Semaphore};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
+use crate::actions::ActionEngine;
 use crate::database::Database;
 use crate::devices::DevicePairingService;
 use crate::error::{AppError, AppResult};
@@ -118,6 +119,17 @@ struct RunningServerHandle {
     bound_interface: String,
 }
 
+/// Broadcast payload sent to active WS sessions when a pending dangerous action
+/// is resolved locally (approved/executed or rejected).
+#[derive(Debug, Clone)]
+pub struct ActionResultBroadcast {
+    pub target_device_id: String,
+    pub execution_id: String,
+    pub status: String,
+    pub result_json: Option<String>,
+    pub failure_reason: Option<String>,
+}
+
 /// Manages the lifecycle of the single embedded HTTP/WS LAN server.
 pub struct ServerManager {
     limits: ServerLimits,
@@ -126,7 +138,10 @@ pub struct ServerManager {
     pairing: Option<Arc<DevicePairingService>>,
     monitoring: Option<Arc<MonitoringService>>,
     database: Option<Arc<Database>>,
+    action_engine: Option<Arc<ActionEngine>>,
+    action_result_tx: broadcast::Sender<ActionResultBroadcast>,
     on_pairing_changed: RwLock<Option<PairingChangeCallback>>,
+    on_confirmation_required: RwLock<Option<PairingChangeCallback>>,
 }
 
 impl ServerManager {
@@ -185,6 +200,27 @@ impl ServerManager {
         monitoring: Option<Arc<MonitoringService>>,
         database: Option<Arc<Database>>,
     ) -> Self {
+        Self::with_action_engine(
+            configured_port,
+            configured_interface,
+            limits,
+            pairing,
+            monitoring,
+            database,
+            None,
+        )
+    }
+
+    /// Creates a new [`ServerManager`] wired with all services including [`ActionEngine`].
+    pub fn with_action_engine(
+        configured_port: u16,
+        configured_interface: String,
+        limits: ServerLimits,
+        pairing: Option<Arc<DevicePairingService>>,
+        monitoring: Option<Arc<MonitoringService>>,
+        database: Option<Arc<Database>>,
+        action_engine: Option<Arc<ActionEngine>>,
+    ) -> Self {
         let initial = ServerStatusSnapshot {
             status: ServerStatus::Stopped,
             status_code: ServerStatus::Stopped.as_str(),
@@ -196,6 +232,7 @@ impl ServerManager {
             dashboard_url: None,
             last_error: None,
         };
+        let (action_result_tx, _) = broadcast::channel(64);
 
         Self {
             limits,
@@ -204,7 +241,10 @@ impl ServerManager {
             pairing,
             monitoring,
             database,
+            action_engine,
+            action_result_tx,
             on_pairing_changed: RwLock::new(None),
+            on_confirmation_required: RwLock::new(None),
         }
     }
 
@@ -214,6 +254,19 @@ impl ServerManager {
         if let Ok(mut guard) = self.on_pairing_changed.write() {
             *guard = Some(cb);
         }
+    }
+
+    /// Registers an optional callback invoked when a remote action requires local
+    /// desktop confirmation (used by Tauri to emit `action://confirmation-required`).
+    pub fn set_confirmation_required_callback(&self, cb: PairingChangeCallback) {
+        if let Ok(mut guard) = self.on_confirmation_required.write() {
+            *guard = Some(cb);
+        }
+    }
+
+    /// Notifies active WS sessions of a locally resolved action result.
+    pub fn notify_action_result(&self, msg: ActionResultBroadcast) {
+        let _ = self.action_result_tx.send(msg);
     }
 
     /// Returns the current honest server status snapshot.
@@ -425,6 +478,11 @@ impl ServerManager {
         let actual_port = actual_addr.port();
         let shutdown_token = CancellationToken::new();
         let pairing_cb = self.on_pairing_changed.read().ok().and_then(|g| g.clone());
+        let confirm_cb = self
+            .on_confirmation_required
+            .read()
+            .ok()
+            .and_then(|g| g.clone());
         let http_state = Arc::new(HttpServerState::new(
             bind_ip,
             actual_port,
@@ -433,7 +491,10 @@ impl ServerManager {
             self.pairing.clone(),
             self.monitoring.clone(),
             self.database.clone(),
+            self.action_engine.clone(),
+            self.action_result_tx.clone(),
             pairing_cb,
+            confirm_cb,
         ));
         let router = build_router(http_state);
 

@@ -61,6 +61,14 @@ pub fn run() -> AppResult<()> {
                     let _ = emit_handle.emit("pairing://updated", ());
                 }));
 
+            // Notify desktop UI whenever a remote dangerous action awaits local confirmation.
+            let confirm_handle = handle.clone();
+            state
+                .server()
+                .set_confirmation_required_callback(std::sync::Arc::new(move || {
+                    let _ = confirm_handle.emit("action://confirmation-required", ());
+                }));
+
             spawn_server_startup(handle.clone());
             spawn_monitoring_startup(handle.clone());
             spawn_unix_signal_watcher(handle.clone());
@@ -106,6 +114,17 @@ pub fn run() -> AppResult<()> {
             app::commands::get_monitoring_snapshot,
             app::commands::get_monitoring_history,
             app::commands::list_monitoring_history_sources,
+            app::commands::list_dashboards,
+            app::commands::create_dashboard,
+            app::commands::rename_dashboard,
+            app::commands::clone_dashboard,
+            app::commands::delete_dashboard,
+            app::commands::get_dashboard_layout,
+            app::commands::save_dashboard_button,
+            app::commands::delete_dashboard_button,
+            app::commands::list_pending_confirmations,
+            app::commands::approve_pending_action,
+            app::commands::reject_pending_action,
         ])
         .build(tauri::generate_context!())
         .map_err(|err| AppError::Runtime(format!("failed to build Tauri application: {err}")))?;

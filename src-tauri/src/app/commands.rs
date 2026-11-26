@@ -3,10 +3,21 @@
 //! All commands here are local-only desktop Admin interfaces; remote LAN APIs
 //! are never routed through Tauri IPC.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 use tracing::{debug, error, info};
 
+use crate::actions::{ActionExecuteOutcome, PendingConfirmationEntry};
 use crate::app::{AppInfo, AppState, ConnectionQrInfo, FoundationHealth, FrontendReadyAck};
+use crate::database::repositories::dashboards_repository::{
+    clone_dashboard as repo_clone_dashboard, create_dashboard as repo_create_dashboard,
+    delete_button as repo_delete_button, delete_dashboard as repo_delete_dashboard,
+    ensure_default_dashboard, ensure_device_profile, find_action_by_id,
+    list_dashboards as repo_list_dashboards, rename_dashboard as repo_rename_dashboard,
+    resolve_dashboard_by_id_for_device, upsert_button_with_action, DashboardButtonView,
+    DashboardSummary, ResolvedDashboard, SaveButtonInput,
+};
 use crate::devices::{PairedDeviceView, PendingPairingInfo};
 use crate::error::{AppError, IpcError};
 use crate::monitoring::{
@@ -16,7 +27,7 @@ use crate::monitoring::{
 };
 use crate::security::auth::RemoteRole;
 use crate::server::network::{self, NetworkInterfaceInfo};
-use crate::server::ServerStatusSnapshot;
+use crate::server::{ActionResultBroadcast, ServerStatusSnapshot};
 use crate::settings::AppSettings;
 
 /// Called by the desktop frontend after registering its event listeners.
@@ -289,4 +300,238 @@ pub fn revoke_device(
     })?;
     let _ = app.emit("pairing://updated", ());
     Ok(revoked)
+}
+
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Lists all non-deleted dashboards (local Admin only).
+#[tauri::command]
+pub fn list_dashboards(state: State<'_, AppState>) -> Result<Vec<DashboardSummary>, IpcError> {
+    let db = state.database_arc();
+    db.with_connection(|c| {
+        ensure_default_dashboard(c, now_unix_ms())?;
+        repo_list_dashboards(c)
+    })
+    .map_err(|e| IpcError::from(&e))
+}
+
+/// Creates a new dashboard with a `shared` profile (local Admin only).
+#[tauri::command]
+pub fn create_dashboard(
+    state: State<'_, AppState>,
+    name: String,
+    description: Option<String>,
+    is_default: bool,
+) -> Result<DashboardSummary, IpcError> {
+    let db = state.database_arc();
+    db.with_connection(|c| {
+        repo_create_dashboard(c, &name, description.as_deref(), is_default, now_unix_ms())
+    })
+    .map_err(|e| IpcError::from(&e))
+}
+
+/// Renames an existing dashboard (local Admin only).
+#[tauri::command]
+pub fn rename_dashboard(
+    state: State<'_, AppState>,
+    dashboard_id: String,
+    new_name: String,
+) -> Result<bool, IpcError> {
+    let db = state.database_arc();
+    db.with_connection(|c| repo_rename_dashboard(c, &dashboard_id, &new_name, now_unix_ms()))
+        .map_err(|e| IpcError::from(&e))
+}
+
+/// Clones a dashboard and all its profiles, buttons, and action configs (local Admin only).
+#[tauri::command]
+pub fn clone_dashboard(
+    state: State<'_, AppState>,
+    source_dashboard_id: String,
+    new_name: String,
+) -> Result<DashboardSummary, IpcError> {
+    let db = state.database_arc();
+    db.with_connection(|c| repo_clone_dashboard(c, &source_dashboard_id, &new_name, now_unix_ms()))
+        .map_err(|e| IpcError::from(&e))
+}
+
+/// Soft-deletes a dashboard (local Admin only).
+#[tauri::command]
+pub fn delete_dashboard(
+    state: State<'_, AppState>,
+    dashboard_id: String,
+) -> Result<bool, IpcError> {
+    let db = state.database_arc();
+    db.with_connection(|c| repo_delete_dashboard(c, &dashboard_id, now_unix_ms()))
+        .map_err(|e| IpcError::from(&e))
+}
+
+/// Resolves a dashboard layout for editing (shared or device-specific override).
+#[tauri::command]
+pub fn get_dashboard_layout(
+    state: State<'_, AppState>,
+    dashboard_id: String,
+    device_id: Option<String>,
+) -> Result<ResolvedDashboard, IpcError> {
+    let db = state.database_arc();
+    db.with_connection(|c| {
+        resolve_dashboard_by_id_for_device(c, &dashboard_id, device_id.as_deref())?
+            .ok_or_else(|| AppError::Validation("dashboard not found".to_string()))
+    })
+    .map_err(|e| IpcError::from(&e))
+}
+
+/// Creates or updates a button + action config on a dashboard (shared or device profile).
+#[tauri::command]
+pub fn save_dashboard_button(
+    state: State<'_, AppState>,
+    dashboard_id: String,
+    device_id: Option<String>,
+    button: SaveButtonInput,
+) -> Result<DashboardButtonView, IpcError> {
+    let db = state.database_arc();
+    let now_ms = now_unix_ms();
+    db.with_connection(|c| {
+        let profile_id = if let Some(dev) = device_id.as_deref() {
+            ensure_device_profile(c, &dashboard_id, dev, now_ms)?
+        } else {
+            resolve_dashboard_by_id_for_device(c, &dashboard_id, None)?
+                .ok_or_else(|| AppError::Validation("dashboard not found".to_string()))?
+                .profile_id
+        };
+        upsert_button_with_action(c, &profile_id, &button, now_ms)
+    })
+    .map_err(|e| IpcError::from(&e))
+}
+
+/// Deletes a dashboard button and its cascaded action config (local Admin only).
+#[tauri::command]
+pub fn delete_dashboard_button(
+    state: State<'_, AppState>,
+    button_id: String,
+) -> Result<bool, IpcError> {
+    let db = state.database_arc();
+    db.with_connection(|c| repo_delete_button(c, &button_id))
+        .map_err(|e| IpcError::from(&e))
+}
+
+/// Lists all in-memory pending dangerous-action confirmations for local desktop approval.
+#[tauri::command]
+pub fn list_pending_confirmations(
+    state: State<'_, AppState>,
+) -> Result<Vec<PendingConfirmationEntry>, IpcError> {
+    Ok(state.pending_confirmations().list_pending())
+}
+
+/// Approves a pending dangerous action locally, executes it via `ActionEngine`,
+/// and notifies the originating device's active WS session.
+#[tauri::command]
+pub async fn approve_pending_action(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    execution_id: String,
+) -> Result<ActionExecuteOutcome, IpcError> {
+    let pending = state
+        .pending_confirmations()
+        .list_pending()
+        .into_iter()
+        .find(|p| p.execution_id == execution_id)
+        .ok_or_else(|| IpcError {
+            code: "NOT_FOUND",
+            message: "Pending confirmation not found".to_string(),
+        })?;
+
+    let action_id = pending.action_id.clone().ok_or_else(|| IpcError {
+        code: "VALIDATION_ERROR",
+        message: "Pending confirmation missing action_id".to_string(),
+    })?;
+
+    let db = state.database_arc();
+    let engine = state.action_engine();
+    let server = state.server();
+    let eid = execution_id.clone();
+    let origin_dev = pending.origin_device_id.clone();
+
+    let res = tokio::task::spawn_blocking(move || {
+        let action = db
+            .with_connection(|c| find_action_by_id(c, &action_id))?
+            .ok_or_else(|| AppError::Validation("action_id not found".to_string()))?;
+        engine.approve_and_execute(&eid, &action, now_unix_ms())
+    })
+    .await
+    .map_err(|_| IpcError {
+        code: "RUNTIME_ERROR",
+        message: "Action approval task panicked".to_string(),
+    })?;
+
+    match res {
+        Ok(outcome) => {
+            if let ActionExecuteOutcome::Executed {
+                ref execution_id,
+                ref result_json,
+                ..
+            } = outcome
+            {
+                server.notify_action_result(ActionResultBroadcast {
+                    target_device_id: origin_dev,
+                    execution_id: execution_id.clone(),
+                    status: "success".to_string(),
+                    result_json: Some(result_json.clone()),
+                    failure_reason: None,
+                });
+            }
+            let _ = app.emit("action://confirmation-required", ());
+            Ok(outcome)
+        }
+        Err(err) => {
+            server.notify_action_result(ActionResultBroadcast {
+                target_device_id: origin_dev,
+                execution_id,
+                status: "failed".to_string(),
+                result_json: None,
+                failure_reason: Some(err.to_string()),
+            });
+            let _ = app.emit("action://confirmation-required", ());
+            Err(IpcError::from(&err))
+        }
+    }
+}
+
+/// Rejects a pending dangerous action locally and notifies the originating WS session.
+#[tauri::command]
+pub fn reject_pending_action(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    execution_id: String,
+) -> Result<(), IpcError> {
+    let origin_dev = state
+        .pending_confirmations()
+        .list_pending()
+        .into_iter()
+        .find(|p| p.execution_id == execution_id)
+        .map(|p| p.origin_device_id);
+
+    state
+        .pending_confirmations()
+        .local_reject(&execution_id, now_unix_ms())
+        .map_err(|e| IpcError {
+            code: "VALIDATION_ERROR",
+            message: format!("Failed to reject pending action: {e:?}"),
+        })?;
+
+    if let Some(dev_id) = origin_dev {
+        state.server().notify_action_result(ActionResultBroadcast {
+            target_device_id: dev_id,
+            execution_id,
+            status: "rejected".to_string(),
+            result_json: None,
+            failure_reason: Some("rejected locally by desktop user".to_string()),
+        });
+    }
+    let _ = app.emit("action://confirmation-required", ());
+    Ok(())
 }

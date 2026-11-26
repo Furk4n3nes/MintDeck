@@ -5,7 +5,7 @@
 //! heartbeat, message size limit, idle timeout, and clean shutdown Close frame.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
@@ -19,9 +19,17 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
+use crate::actions::{ActionExecuteOutcome, ActionExecuteRequest, ConfirmationError};
+use crate::database::repositories::dashboards_repository::{
+    find_action_by_id, find_action_for_button, resolve_active_dashboard_for_device,
+};
+use crate::database::repositories::devices_repository::insert_audit_log;
 use crate::devices::AuthenticatedDevice;
+use crate::error::AppError;
 use crate::monitoring::{FilteredMonitoringPayload, MonitoringCategory, MonitoringSnapshot};
+use crate::security::auth::RemoteRole;
 use crate::server::http::HttpServerState;
+use crate::server::ActionResultBroadcast;
 
 /// Maximum allowed WebSocket message and frame payload size (64 KiB).
 pub const MAX_WS_MESSAGE_BYTES: usize = 65_536;
@@ -36,6 +44,12 @@ struct IncomingWsEnvelope {
     token: Option<String>,
     device_id: Option<String>,
     categories: Option<Vec<String>>,
+    request_id: Option<String>,
+    action_id: Option<String>,
+    dashboard_id: Option<String>,
+    button_id: Option<String>,
+    execution_id: Option<String>,
+    data: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -156,6 +170,7 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<HttpServerState>
     tokio::pin!(idle_sleep);
 
     let mut session = WsSessionState::new();
+    let mut action_result_rx = state.action_result_tx.subscribe();
 
     loop {
         tokio::select! {
@@ -217,6 +232,35 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<HttpServerState>
                     }
                     Err(broadcast::error::RecvError::Closed) => {
                         session.monitoring_rx = None;
+                    }
+                }
+            }
+            act_res = action_result_rx.recv(), if session.authed.is_some() => {
+                if let Ok(ActionResultBroadcast {
+                    target_device_id,
+                    execution_id,
+                    status,
+                    result_json,
+                    failure_reason,
+                }) = act_res {
+                    if session.authed.as_ref().map(|d| d.device_id.as_str()) == Some(target_device_id.as_str()) {
+                        let parsed_result = result_json
+                            .as_deref()
+                            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+                        let frame = json!({
+                            "type": "action.result",
+                            "data": {
+                                "execution_id": execution_id,
+                                "status": status,
+                                "result": parsed_result,
+                                "failure_reason": failure_reason,
+                            }
+                        });
+                        if let Ok(txt) = serde_json::to_string(&frame) {
+                            if socket.send(Message::Text(txt.into())).await.is_err() {
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -437,6 +481,316 @@ async fn handle_incoming_message(
                     }
                     true
                 }
+                "dashboard.refresh" => {
+                    let Some(dev) = session.authed.as_ref() else {
+                        return send_ws_error(
+                            socket,
+                            "UNAUTHORIZED",
+                            "WebSocket authentication required",
+                        )
+                        .await;
+                    };
+                    let Some(db) = &state.database else {
+                        return send_ws_error(
+                            socket,
+                            "SERVICE_UNAVAILABLE",
+                            "Database unavailable",
+                        )
+                        .await;
+                    };
+                    let db = Arc::clone(db);
+                    let dev_id = dev.device_id.clone();
+                    let res = tokio::task::spawn_blocking(move || {
+                        db.with_connection(|c| resolve_active_dashboard_for_device(c, &dev_id))
+                    })
+                    .await;
+                    match res {
+                        Ok(Ok(resolved)) => {
+                            let frame = json!({
+                                "type": "dashboard.updated",
+                                "data": resolved
+                            });
+                            if let Ok(txt) = serde_json::to_string(&frame) {
+                                return socket.send(Message::Text(txt.into())).await.is_ok();
+                            }
+                            true
+                        }
+                        _ => {
+                            send_ws_error(socket, "INTERNAL_ERROR", "Failed to load dashboard")
+                                .await
+                        }
+                    }
+                }
+                "action.execute" => {
+                    let Some(dev) = session.authed.clone() else {
+                        return send_ws_error(
+                            socket,
+                            "UNAUTHORIZED",
+                            "WebSocket authentication required",
+                        )
+                        .await;
+                    };
+                    let (Some(db), Some(engine)) = (&state.database, &state.action_engine) else {
+                        return send_ws_error(
+                            socket,
+                            "SERVICE_UNAVAILABLE",
+                            "Action engine unavailable",
+                        )
+                        .await;
+                    };
+                    if dev.role != RemoteRole::Controller {
+                        let db_audit = Arc::clone(db);
+                        let dev_id = dev.device_id.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let now_ms = current_unix_ms();
+                            let _ = db_audit.with_connection(|c| {
+                                insert_audit_log(
+                                    c,
+                                    "action_execute_forbidden",
+                                    "remote_device",
+                                    Some(&dev_id),
+                                    "viewer role attempted action.execute over WS",
+                                    now_ms,
+                                )
+                            });
+                        })
+                        .await;
+                        return send_ws_error(
+                            socket,
+                            "FORBIDDEN",
+                            "Controller role required to execute actions",
+                        )
+                        .await;
+                    }
+
+                    let data_obj = env.data.as_ref();
+                    let action_id = env.action_id.clone().or_else(|| {
+                        data_obj
+                            .and_then(|d| d.get("action_id"))
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string)
+                    });
+                    let dashboard_id = env.dashboard_id.clone().or_else(|| {
+                        data_obj
+                            .and_then(|d| d.get("dashboard_id"))
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string)
+                    });
+                    let button_id = env.button_id.clone().or_else(|| {
+                        data_obj
+                            .and_then(|d| d.get("button_id"))
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string)
+                    });
+                    let req_id = env.request_id.clone().or_else(|| {
+                        data_obj
+                            .and_then(|d| d.get("request_id"))
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string)
+                    });
+
+                    let db = Arc::clone(db);
+                    let engine = Arc::clone(engine);
+                    let dev_id = dev.device_id.clone();
+                    let role = dev.role;
+                    let res = tokio::task::spawn_blocking(move || {
+                        let action = if let Some(aid) = action_id {
+                            db.with_connection(|c| find_action_by_id(c, &aid))?
+                        } else if let (Some(did), Some(bid)) = (dashboard_id, button_id) {
+                            db.with_connection(|c| find_action_for_button(c, &did, &bid, &dev_id))?
+                        } else {
+                            return Err(AppError::Validation(
+                                "action_id or (dashboard_id, button_id) required".to_string(),
+                            ));
+                        }
+                        .ok_or_else(|| AppError::Validation("action not found".to_string()))?;
+
+                        engine.execute_request(ActionExecuteRequest {
+                            device_id: dev_id,
+                            role,
+                            request_id: req_id,
+                            action,
+                        })
+                    })
+                    .await;
+
+                    match res {
+                        Ok(Ok(ActionExecuteOutcome::PendingConfirmation {
+                            execution_id,
+                            expires_at_ms,
+                        })) => {
+                            state.notify_confirmation_required();
+                            let frame = json!({
+                                "type": "action.confirmation_required",
+                                "data": {
+                                    "execution_id": execution_id,
+                                    "status": "pending_confirmation",
+                                    "expires_at_ms": expires_at_ms,
+                                }
+                            });
+                            if let Ok(txt) = serde_json::to_string(&frame) {
+                                return socket.send(Message::Text(txt.into())).await.is_ok();
+                            }
+                            true
+                        }
+                        Ok(Ok(ActionExecuteOutcome::Executed {
+                            execution_id,
+                            cached,
+                            result_json,
+                        })) => {
+                            let parsed_res =
+                                serde_json::from_str::<serde_json::Value>(&result_json).ok();
+                            let frame = json!({
+                                "type": "action.result",
+                                "data": {
+                                    "execution_id": execution_id,
+                                    "status": "success",
+                                    "cached": cached,
+                                    "result": parsed_res,
+                                }
+                            });
+                            if let Ok(txt) = serde_json::to_string(&frame) {
+                                return socket.send(Message::Text(txt.into())).await.is_ok();
+                            }
+                            true
+                        }
+                        Ok(Err(AppError::Security(_))) => {
+                            send_ws_error(socket, "FORBIDDEN", "Action forbidden").await
+                        }
+                        Ok(Err(AppError::Validation(_))) => {
+                            send_ws_error(socket, "BAD_REQUEST", "Invalid action request").await
+                        }
+                        Ok(Err(AppError::Unsupported(_))) => {
+                            send_ws_error(
+                                socket,
+                                "UNSUPPORTED",
+                                "Action is unsupported in this session",
+                            )
+                            .await
+                        }
+                        _ => {
+                            send_ws_error(socket, "INTERNAL_ERROR", "Action execution failed").await
+                        }
+                    }
+                }
+                "action.cancel" => {
+                    let Some(dev) = session.authed.as_ref() else {
+                        return send_ws_error(
+                            socket,
+                            "UNAUTHORIZED",
+                            "WebSocket authentication required",
+                        )
+                        .await;
+                    };
+                    if dev.role != RemoteRole::Controller {
+                        return send_ws_error(
+                            socket,
+                            "FORBIDDEN",
+                            "Controller role required to cancel actions",
+                        )
+                        .await;
+                    }
+                    let Some(pairing) = &state.pairing else {
+                        return send_ws_error(socket, "SERVICE_UNAVAILABLE", "Service unavailable")
+                            .await;
+                    };
+                    let _ = pairing; // pairing verified; use confirmation registry via app/engine
+                    let exec_id = env
+                        .execution_id
+                        .clone()
+                        .or_else(|| {
+                            env.data
+                                .as_ref()
+                                .and_then(|d| d.get("execution_id"))
+                                .and_then(|v| v.as_str())
+                                .map(ToString::to_string)
+                        })
+                        .unwrap_or_default();
+                    if exec_id.is_empty() {
+                        return send_ws_error(socket, "BAD_REQUEST", "Missing execution_id").await;
+                    }
+                    let Some(engine) = &state.action_engine else {
+                        return send_ws_error(
+                            socket,
+                            "SERVICE_UNAVAILABLE",
+                            "Action engine unavailable",
+                        )
+                        .await;
+                    };
+                    let confirmations = engine.confirmations();
+                    let caller = dev.device_id.clone();
+                    let eid = exec_id.clone();
+                    let res = tokio::task::spawn_blocking(move || {
+                        confirmations.remote_cancel(&eid, &caller, current_unix_ms())
+                    })
+                    .await;
+                    match res {
+                        Ok(Ok(())) => {
+                            let frame = json!({
+                                "type": "action.result",
+                                "data": {
+                                    "execution_id": exec_id,
+                                    "status": "cancelled",
+                                }
+                            });
+                            if let Ok(txt) = serde_json::to_string(&frame) {
+                                return socket.send(Message::Text(txt.into())).await.is_ok();
+                            }
+                            true
+                        }
+                        Ok(Err(ConfirmationError::Forbidden)) => {
+                            send_ws_error(
+                                socket,
+                                "FORBIDDEN",
+                                "Cannot cancel another device's pending action",
+                            )
+                            .await
+                        }
+                        Ok(Err(ConfirmationError::Conflict(_))) => {
+                            send_ws_error(
+                                socket,
+                                "CONFLICT",
+                                "Action confirmation already resolved",
+                            )
+                            .await
+                        }
+                        Ok(Err(ConfirmationError::NotFound)) => {
+                            send_ws_error(socket, "NOT_FOUND", "Pending action not found").await
+                        }
+                        _ => {
+                            send_ws_error(socket, "INTERNAL_ERROR", "Failed to cancel action").await
+                        }
+                    }
+                }
+                "action.confirmation" | "action.approve" | "action.reject" => {
+                    if let (Some(dev), Some(db)) =
+                        (session.authed.as_ref(), state.database.as_ref())
+                    {
+                        let db_audit = Arc::clone(db);
+                        let dev_id = dev.device_id.clone();
+                        let mtype = env.msg_type.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let now_ms = current_unix_ms();
+                            let _ = db_audit.with_connection(|c| {
+                                insert_audit_log(
+                                    c,
+                                    "action_remote_approval_forbidden",
+                                    "remote_device",
+                                    Some(&dev_id),
+                                    &format!("forbidden remote approval message '{mtype}'"),
+                                    now_ms,
+                                )
+                            });
+                        })
+                        .await;
+                    }
+                    send_ws_error(
+                        socket,
+                        "FORBIDDEN",
+                        "Remote approval of dangerous actions is forbidden",
+                    )
+                    .await
+                }
                 _ => {
                     if session.authed.is_none() {
                         return send_ws_error(
@@ -478,4 +832,11 @@ async fn send_ws_error(socket: &mut WebSocket, code: &'static str, message: &'st
         return socket.send(Message::Text(payload.into())).await.is_ok();
     }
     false
+}
+
+fn current_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
