@@ -167,6 +167,38 @@
     .hidden {
       display: none;
     }
+    .deck-grid {
+      display: block;
+      margin-top: 8px;
+    }
+    .deck-btn {
+      display: inline-block;
+      vertical-align: top;
+      box-sizing: border-box;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      padding: 10px;
+      margin: 0 2% 8px 0;
+      text-align: center;
+      font-size: 14px;
+      font-weight: bold;
+      color: #ffffff;
+      background-color: #1f6feb;
+      cursor: pointer;
+    }
+    .deck-btn-1x1 { width: 48%; height: 64px; }
+    .deck-btn-2x1 { width: 98%; height: 64px; }
+    .deck-btn-1x2 { width: 48%; height: 136px; }
+    .deck-btn-2x2 { width: 98%; height: 136px; }
+    .deck-pending-bar {
+      background-color: #3b2d12;
+      border: 1px solid #9e6a03;
+      border-radius: 6px;
+      padding: 10px;
+      margin-bottom: 10px;
+      color: #f2cc60;
+      font-size: 13px;
+    }
   </style>
 </head>
 <body>
@@ -196,6 +228,16 @@
       </div>
       <button type="button" id="btn-pair-retry" class="btn">Request Pairing</button>
       <button type="button" id="btn-pair-reset" class="btn btn-secondary">Forget Local Token</button>
+    </div>
+
+    <div class="card" id="section-deck">
+      <h2>Stream Deck</h2>
+      <div id="deck-pending-bar" class="deck-pending-bar hidden">
+        <span id="deck-pending-msg">Masaüstünde onay bekleniyor...</span>
+        <button type="button" id="btn-deck-cancel" class="btn btn-secondary" style="margin-left:8px;">İptal Et</button>
+      </div>
+      <div id="deck-status" class="subtitle">Connect to load dashboard buttons.</div>
+      <div id="deck-grid" class="deck-grid"></div>
     </div>
 
     <div class="card">
@@ -314,8 +356,11 @@
 
       var deviceId = null;
       var deviceToken = null;
+      var assignedRole = "viewer";
       var pendingRequestId = null;
       var pendingClaimSecret = null;
+      var activeDashboard = null;
+      var pendingExecutionId = null;
 
       function byId(id) {
         return document.getElementById(id);
@@ -591,15 +636,23 @@
             if (msg && msg.type === "auth.ok") {
               setText("ws-status", "Authenticated (WS)", "status-ok");
               setText("pair-status", "Paired & Connected", "status-ok");
-              setText("pair-role", msg.role || "viewer", "status-ok");
-              appendLog("WS authenticated as " + msg.role);
+              assignedRole = msg.role || "viewer";
+              setText("pair-role", assignedRole, "status-ok");
+              appendLog("WS authenticated as " + assignedRole);
               ws.send(JSON.stringify({
                 type: "monitoring.subscribe",
                 categories: ["cpu", "memory", "disk", "network", "gpu", "processes"]
               }));
+              ws.send(JSON.stringify({ type: "dashboard.refresh" }));
               sendPing();
               pingIntervalId = window.setInterval(sendPing, PING_INTERVAL_MS);
               refreshHistoryCharts();
+            } else if (msg && msg.type === "dashboard.updated" && msg.data) {
+              renderMobileDeck(msg.data);
+            } else if (msg && msg.type === "action.confirmation_required" && msg.data) {
+              showDeckPendingBar(msg.data.execution_id);
+            } else if (msg && msg.type === "action.result" && msg.data) {
+              handleDeckActionResult(msg.data);
             } else if (msg && (msg.type === "monitoring.snapshot" || msg.type === "monitoring.update") && msg.data) {
               renderRemoteMonitoring(msg.data);
               if (histLiveBuffer) {
@@ -1129,6 +1182,120 @@
         }
       }
 
+      function showDeckPendingBar(execId) {
+        pendingExecutionId = execId;
+        var bar = byId("deck-pending-bar");
+        if (bar) { bar.className = "deck-pending-bar"; }
+        setText("deck-status", "Masaüstünde onay bekleniyor...", "status-warn");
+      }
+
+      function hideDeckPendingBar() {
+        pendingExecutionId = null;
+        var bar = byId("deck-pending-bar");
+        if (bar) { bar.className = "deck-pending-bar hidden"; }
+      }
+
+      function handleDeckActionResult(data) {
+        if (!data) { return; }
+        if (pendingExecutionId && data.execution_id === pendingExecutionId) {
+          hideDeckPendingBar();
+        }
+        if (data.status === "success") {
+          setText("deck-status", "Başarılı", "status-ok");
+        } else if (data.status === "rejected") {
+          setText("deck-status", "Reddedildi", "status-err");
+        } else if (data.status === "cancelled") {
+          setText("deck-status", "İptal edildi", "status-warn");
+        } else {
+          setText("deck-status", "Hata: " + (data.failure_reason || data.status), "status-err");
+        }
+      }
+
+      function renderMobileDeck(dash) {
+        activeDashboard = dash;
+        var grid = byId("deck-grid");
+        if (!grid) { return; }
+        grid.innerHTML = "";
+        if (!dash || !dash.buttons || dash.buttons.length === 0) {
+          setText("deck-status", "Bu dashboard üzerinde buton yok.", "subtitle");
+          return;
+        }
+        setText(
+          "deck-status",
+          dash.dashboard.name + " (" + dash.profile_type + ") — Rol: " + assignedRole,
+          "subtitle"
+        );
+        for (var i = 0; i < dash.buttons.length; i++) {
+          var b = dash.buttons[i];
+          var el = document.createElement("button");
+          el.type = "button";
+          var sizeClass = "deck-btn-" + b.width_cells + "x" + b.height_cells;
+          el.className = "deck-btn " + sizeClass;
+          if (b.background_color) { el.style.backgroundColor = b.background_color; }
+          if (b.text_color) { el.style.color = b.text_color; }
+          el.textContent = b.title;
+          el.setAttribute("data-btn-id", b.id);
+          el.onclick = function () {
+            executeDeckButton(this.getAttribute("data-btn-id"));
+          };
+          grid.appendChild(el);
+        }
+      }
+
+      function executeDeckButton(buttonId) {
+        if (!activeDashboard || !activeDashboard.dashboard || !deviceToken) {
+          return;
+        }
+        if (assignedRole !== "controller") {
+          setText("deck-status", "Viewer rolü yalnızca görüntüleyebilir.", "status-warn");
+          return;
+        }
+        var reqId = "req_" + generateRandomHex(8);
+        var dashId = activeDashboard.dashboard.id;
+
+        if (ws && ws.readyState === 1) {
+          ws.send(JSON.stringify({
+            type: "action.execute",
+            dashboard_id: dashId,
+            button_id: buttonId,
+            request_id: reqId
+          }));
+          return;
+        }
+
+        var xhr = new XMLHttpRequest();
+        xhr.open("POST", "/api/v1/dashboards/" + encodeURIComponent(dashId) + "/buttons/" + encodeURIComponent(buttonId) + "/execute", true);
+        xhr.setRequestHeader("Authorization", "Bearer " + deviceToken);
+        xhr.setRequestHeader("Content-Type", "application/json");
+        xhr.timeout = 10000;
+        xhr.onreadystatechange = function () {
+          if (xhr.readyState !== 4) { return; }
+          var parsed = null;
+          try { parsed = JSON.parse(xhr.responseText); } catch (e) { parsed = null; }
+          if (xhr.status === 200 && parsed && parsed.success && parsed.data) {
+            if (parsed.data.status === "pending_confirmation") {
+              showDeckPendingBar(parsed.data.execution_id);
+            } else {
+              setText("deck-status", "Başarılı", "status-ok");
+            }
+          } else {
+            var msg = (parsed && parsed.error && parsed.error.message) ? parsed.error.message : ("HTTP " + xhr.status);
+            setText("deck-status", "Hata: " + msg, "status-err");
+          }
+        };
+        xhr.onerror = function () { setText("deck-status", "Ağ hatası", "status-err"); };
+        xhr.send(JSON.stringify({ request_id: reqId }));
+      }
+
+      function loadMobileDeckViaRest() {
+        if (!deviceToken) { return; }
+        getJsonWithBearer("/api/v1/dashboards/active", function (st, body) {
+          if (st === 200 && body && body.success && body.data) {
+            renderMobileDeck(body.data);
+          }
+        });
+      }
+
       function bindClick(id, fn) {
         var el = byId(id);
         if (el) { el.onclick = fn; }
@@ -1136,6 +1303,15 @@
 
       function init() {
         initHistoryUi();
+        bindClick("btn-deck-cancel", function () {
+          if (!pendingExecutionId || !ws || ws.readyState !== 1) {
+            return;
+          }
+          ws.send(JSON.stringify({
+            type: "action.cancel",
+            execution_id: pendingExecutionId
+          }));
+        });
         deviceId = safeGetStorage(STORAGE_DEVICE_ID);
         if (!deviceId) {
           deviceId = "dev_" + generateRandomHex(8);
@@ -1167,9 +1343,11 @@
 
         deviceToken = safeGetStorage(STORAGE_TOKEN);
         if (deviceToken) {
+          assignedRole = safeGetStorage(STORAGE_ROLE) || "viewer";
           setText("pair-status", "Restored saved credential", "status-ok");
-          setText("pair-role", safeGetStorage(STORAGE_ROLE) || "—");
+          setText("pair-role", assignedRole);
           connectWs();
+          loadMobileDeckViaRest();
         } else {
           startPairing();
         }

@@ -430,6 +430,7 @@
     setConnectedBadge("IPC Connected (app://ready)");
     startDesktopMonitoringPoll(invoke);
     initDesktopHistoryCharts(invoke, settings.application_theme);
+    initDesktopActionsAndDashboards(invoke);
   }
 
   function formatBytes(b) {
@@ -978,6 +979,330 @@
     window.setInterval(refreshHistory, 10000);
   }
 
+  async function refreshDesktopConfirmations(invoke) {
+    var listEl = document.getElementById("pending-confirmations-list");
+    if (!listEl) { return; }
+    var items = await invoke("list_pending_confirmations");
+    if (!items || items.length === 0) {
+      listEl.innerHTML = '<p class="hint-text">No pending dangerous action confirmations.</p>';
+      return;
+    }
+
+    var nowMs = Date.now();
+    var html = [];
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i];
+      var remSecs = Math.max(0, Math.ceil((item.expires_at_ms - nowMs) / 1000));
+      html.push(
+        '<div class="list-item">' +
+          '<div class="list-item-meta">' +
+            '<strong>' + escapeHtml(item.action_name) + ' (' + escapeHtml(item.action_type) + ')</strong>' +
+            '<span>Device: <code>' + escapeHtml(item.origin_device_id) + '</code> | Expires in: ' + remSecs + 's</span>' +
+          '</div>' +
+          '<div class="list-item-actions">' +
+            '<button type="button" class="btn btn-primary btn-confirm-approve" data-exec-id="' + escapeHtml(item.execution_id) + '">Onayla</button>' +
+            '<button type="button" class="btn btn-danger btn-confirm-reject" data-exec-id="' + escapeHtml(item.execution_id) + '">Reddet</button>' +
+          '</div>' +
+        '</div>'
+      );
+    }
+    listEl.innerHTML = html.join("");
+
+    var approveBtns = listEl.querySelectorAll(".btn-confirm-approve");
+    for (var a = 0; a < approveBtns.length; a++) {
+      approveBtns[a].addEventListener("click", async function () {
+        var eid = this.getAttribute("data-exec-id");
+        this.disabled = true;
+        clearError();
+        try {
+          await invoke("approve_pending_action", { executionId: eid });
+          showInfo("Dangerous action approved and executed.");
+        } catch (err) {
+          showError("Approval failed (" + formatError(err) + ").");
+        }
+        await refreshDesktopConfirmations(invoke);
+      });
+    }
+
+    var rejectBtns = listEl.querySelectorAll(".btn-confirm-reject");
+    for (var r = 0; r < rejectBtns.length; r++) {
+      rejectBtns[r].addEventListener("click", async function () {
+        var eid = this.getAttribute("data-exec-id");
+        this.disabled = true;
+        clearError();
+        try {
+          await invoke("reject_pending_action", { executionId: eid });
+          showInfo("Dangerous action rejected.");
+        } catch (err) {
+          showError("Rejection failed (" + formatError(err) + ").");
+        }
+        await refreshDesktopConfirmations(invoke);
+      });
+    }
+  }
+
+  function initDesktopActionsAndDashboards(invoke) {
+    var refreshConfirmBtn = document.getElementById("btn-refresh-confirmations");
+    if (refreshConfirmBtn) {
+      refreshConfirmBtn.addEventListener("click", function () {
+        refreshDesktopConfirmations(invoke);
+      });
+    }
+    refreshDesktopConfirmations(invoke);
+    window.setInterval(function () {
+      if (!document.hidden) {
+        refreshDesktopConfirmations(invoke);
+      }
+    }, 3000);
+
+    var dashSelect = document.getElementById("dash-select");
+    var btnsContainer = document.getElementById("dash-buttons-list");
+    var form = document.getElementById("dash-btn-form");
+    var activeDashId = null;
+    var currentLayoutButtons = [];
+
+    function resetButtonForm() {
+      var idEl = document.getElementById("btn-edit-id");
+      var titleEl = document.getElementById("btn-edit-title");
+      var sizeEl = document.getElementById("btn-edit-size");
+      var xEl = document.getElementById("btn-edit-x");
+      var yEl = document.getElementById("btn-edit-y");
+      var bgEl = document.getElementById("btn-edit-bg");
+      var fgEl = document.getElementById("btn-edit-fg");
+      var actEl = document.getElementById("btn-edit-action-type");
+      var behEl = document.getElementById("btn-edit-behavior");
+      var cfgEl = document.getElementById("btn-edit-config");
+      var confEl = document.getElementById("btn-edit-confirm");
+
+      if (idEl) { idEl.value = ""; }
+      if (titleEl) { titleEl.value = ""; }
+      if (sizeEl) { sizeEl.value = "1x1"; }
+      if (xEl) { xEl.value = "0"; }
+      if (yEl) { yEl.value = "0"; }
+      if (bgEl) { bgEl.value = "#1f6feb"; }
+      if (fgEl) { fgEl.value = "#ffffff"; }
+      if (actEl) { actEl.value = "audio"; }
+      if (behEl) { behEl.value = "single"; }
+      if (cfgEl) { cfgEl.value = '{"operation":"mute_toggle"}'; }
+      if (confEl) { confEl.checked = false; }
+    }
+
+    function loadButtonIntoForm(b) {
+      document.getElementById("btn-edit-id").value = b.id || "";
+      document.getElementById("btn-edit-title").value = b.title || "";
+      document.getElementById("btn-edit-size").value = b.width_cells + "x" + b.height_cells;
+      document.getElementById("btn-edit-x").value = String(b.grid_x || 0);
+      document.getElementById("btn-edit-y").value = String(b.grid_y || 0);
+      document.getElementById("btn-edit-bg").value = b.background_color || "#1f6feb";
+      document.getElementById("btn-edit-fg").value = b.text_color || "#ffffff";
+      if (b.action) {
+        document.getElementById("btn-edit-action-type").value = b.action.action_type || "audio";
+        document.getElementById("btn-edit-behavior").value = b.action.behavior_type || "single";
+        document.getElementById("btn-edit-config").value = b.action.configuration_json || "{}";
+        document.getElementById("btn-edit-confirm").checked = !!b.action.requires_confirmation;
+      }
+    }
+
+    async function loadDashboardLayout(dashId) {
+      if (!dashId || !btnsContainer) { return; }
+      var layout = await invoke("get_dashboard_layout", { dashboardId: dashId, deviceId: null });
+      currentLayoutButtons = (layout && layout.buttons) ? layout.buttons : [];
+      if (currentLayoutButtons.length === 0) {
+        btnsContainer.innerHTML = '<p class="hint-text">No buttons on this dashboard yet.</p>';
+        return;
+      }
+      var html = [];
+      for (var i = 0; i < currentLayoutButtons.length; i++) {
+        var b = currentLayoutButtons[i];
+        var atype = b.action ? b.action.action_type : "none";
+        html.push(
+          '<div class="deck-preview-card" style="border-left: 4px solid ' + escapeHtml(b.background_color || "#1f6feb") + ';">' +
+            '<strong>' + escapeHtml(b.title) + '</strong>' +
+            '<span class="hint-text">' + b.width_cells + 'x' + b.height_cells + ' @ (' + b.grid_x + ',' + b.grid_y + ') | ' + escapeHtml(atype) + '</span>' +
+            '<div class="list-item-actions">' +
+              '<button type="button" class="btn btn-secondary btn-edit-deck-btn" data-idx="' + i + '">Edit</button>' +
+              '<button type="button" class="btn btn-danger btn-del-deck-btn" data-btn-id="' + escapeHtml(b.id) + '">Delete</button>' +
+            '</div>' +
+          '</div>'
+        );
+      }
+      btnsContainer.innerHTML = html.join("");
+
+      var editBtns = btnsContainer.querySelectorAll(".btn-edit-deck-btn");
+      for (var e = 0; e < editBtns.length; e++) {
+        editBtns[e].addEventListener("click", function () {
+          var idx = parseInt(this.getAttribute("data-idx"), 10);
+          if (currentLayoutButtons[idx]) {
+            loadButtonIntoForm(currentLayoutButtons[idx]);
+          }
+        });
+      }
+
+      var delBtns = btnsContainer.querySelectorAll(".btn-del-deck-btn");
+      for (var d = 0; d < delBtns.length; d++) {
+        delBtns[d].addEventListener("click", async function () {
+          var bid = this.getAttribute("data-btn-id");
+          try {
+            await invoke("delete_dashboard_button", { buttonId: bid });
+            await loadDashboardLayout(activeDashId);
+            showInfo("Button deleted.");
+          } catch (err) {
+            showError("Failed to delete button (" + formatError(err) + ").");
+          }
+        });
+      }
+    }
+
+    async function refreshDashboardsList() {
+      var list = await invoke("list_dashboards");
+      if (!dashSelect) { return; }
+      dashSelect.innerHTML = "";
+      if (!list || list.length === 0) {
+        activeDashId = null;
+        return;
+      }
+      var stillExists = false;
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].id === activeDashId) { stillExists = true; }
+      }
+      if (!stillExists) {
+        activeDashId = list[0].id;
+      }
+      for (var j = 0; j < list.length; j++) {
+        var opt = document.createElement("option");
+        opt.value = list[j].id;
+        opt.textContent = list[j].name + (list[j].is_default ? " (default)" : "");
+        if (list[j].id === activeDashId) { opt.selected = true; }
+        dashSelect.appendChild(opt);
+      }
+      await loadDashboardLayout(activeDashId);
+    }
+
+    if (dashSelect) {
+      dashSelect.addEventListener("change", function () {
+        activeDashId = dashSelect.value;
+        loadDashboardLayout(activeDashId);
+      });
+    }
+
+    var btnNew = document.getElementById("btn-dash-new");
+    if (btnNew) {
+      btnNew.addEventListener("click", async function () {
+        var name = window.prompt("New dashboard name:", "Custom Deck");
+        if (!name) { return; }
+        try {
+          var created = await invoke("create_dashboard", { name: name, description: null, isDefault: false });
+          activeDashId = created.id;
+          await refreshDashboardsList();
+          showInfo("Dashboard created.");
+        } catch (err) {
+          showError("Failed to create dashboard (" + formatError(err) + ").");
+        }
+      });
+    }
+
+    var btnRename = document.getElementById("btn-dash-rename");
+    if (btnRename) {
+      btnRename.addEventListener("click", async function () {
+        if (!activeDashId) { return; }
+        var name = window.prompt("Rename dashboard:", "");
+        if (!name) { return; }
+        try {
+          await invoke("rename_dashboard", { dashboardId: activeDashId, newName: name });
+          await refreshDashboardsList();
+          showInfo("Dashboard renamed.");
+        } catch (err) {
+          showError("Failed to rename dashboard (" + formatError(err) + ").");
+        }
+      });
+    }
+
+    var btnClone = document.getElementById("btn-dash-clone");
+    if (btnClone) {
+      btnClone.addEventListener("click", async function () {
+        if (!activeDashId) { return; }
+        var name = window.prompt("Cloned dashboard name:", "Cloned Deck");
+        if (!name) { return; }
+        try {
+          var cloned = await invoke("clone_dashboard", { sourceDashboardId: activeDashId, newName: name });
+          activeDashId = cloned.id;
+          await refreshDashboardsList();
+          showInfo("Dashboard cloned.");
+        } catch (err) {
+          showError("Failed to clone dashboard (" + formatError(err) + ").");
+        }
+      });
+    }
+
+    var btnDelete = document.getElementById("btn-dash-delete");
+    if (btnDelete) {
+      btnDelete.addEventListener("click", async function () {
+        if (!activeDashId) { return; }
+        try {
+          await invoke("delete_dashboard", { dashboardId: activeDashId });
+          activeDashId = null;
+          await refreshDashboardsList();
+          showInfo("Dashboard deleted.");
+        } catch (err) {
+          showError("Failed to delete dashboard (" + formatError(err) + ").");
+        }
+      });
+    }
+
+    var btnFormReset = document.getElementById("btn-edit-reset");
+    if (btnFormReset) {
+      btnFormReset.addEventListener("click", resetButtonForm);
+    }
+
+    if (form) {
+      form.addEventListener("submit", async function (ev) {
+        ev.preventDefault();
+        if (!activeDashId) { return; }
+        var sizeParts = (document.getElementById("btn-edit-size").value || "1x1").split("x");
+        var w = parseInt(sizeParts[0], 10) || 1;
+        var h = parseInt(sizeParts[1], 10) || 1;
+        var editId = document.getElementById("btn-edit-id").value || null;
+        var payload = {
+          id: editId,
+          title: document.getElementById("btn-edit-title").value,
+          icon_type: "builtin",
+          icon_value: null,
+          background_color: document.getElementById("btn-edit-bg").value || null,
+          text_color: document.getElementById("btn-edit-fg").value || null,
+          width_cells: w,
+          height_cells: h,
+          grid_x: parseInt(document.getElementById("btn-edit-x").value, 10) || 0,
+          grid_y: parseInt(document.getElementById("btn-edit-y").value, 10) || 0,
+          show_icon: true,
+          show_text: true,
+          text_size: null,
+          text_position: null,
+          border_config: null,
+          sort_order: currentLayoutButtons.length,
+          action_type: document.getElementById("btn-edit-action-type").value,
+          behavior_type: document.getElementById("btn-edit-behavior").value,
+          configuration_json: document.getElementById("btn-edit-config").value,
+          requires_confirmation: document.getElementById("btn-edit-confirm").checked,
+          enabled: true
+        };
+        try {
+          await invoke("save_dashboard_button", {
+            dashboardId: activeDashId,
+            deviceId: null,
+            button: payload
+          });
+          resetButtonForm();
+          await loadDashboardLayout(activeDashId);
+          showInfo("Button saved.");
+        } catch (err) {
+          showError("Failed to save button (" + formatError(err) + ").");
+        }
+      });
+    }
+
+    refreshDashboardsList();
+  }
+
   function wireControls(invoke) {
     var applyBtn = document.getElementById("btn-apply-iface");
     var refreshBtn = document.getElementById("btn-refresh-iface");
@@ -1084,6 +1409,14 @@
           await refreshPairingAndDevices(invoke);
         } catch (e) {
           // ignore transient pairing refresh errors
+        }
+      });
+
+      await eventApi.listen("action://confirmation-required", async function () {
+        try {
+          await refreshDesktopConfirmations(invoke);
+        } catch (e) {
+          // ignore transient confirmation refresh errors
         }
       });
 

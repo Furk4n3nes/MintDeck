@@ -443,3 +443,54 @@ body.theme-light .chart-summary {
   height: 100%;
   display: block;
 }
+
+.deck-preview-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.deck-preview-card {
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  padding: 0.65rem 0.8rem;
+  min-width: 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.btn-editor-form {
+  border-top: 1px solid #2a313c;
+  padding-top: 0.85rem;
+}
+
+.editor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.6rem;
+}
+
+.editor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.82rem;
+  color: #9aa5b5;
+}
+
+.text-input {
+  background-color: #14171c;
+  border: 1px solid #3a4452;
+  border-radius: 5px;
+  color: #e6edf3;
+  padding: 0.4rem 0.55rem;
+  font-size: 0.88rem;
+  font-family: inherit;
+}
+
+body.theme-light .text-input {
+  background-color: #ffffff;
+  border-color: #c5ced9;
+  color: #1c2229;
+}

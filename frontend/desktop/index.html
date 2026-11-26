@@ -39,6 +39,16 @@
       </div>
     </section>
 
+    <section id="section-confirmations" class="card" aria-labelledby="confirm-heading">
+      <div class="card-header-row">
+        <h2 id="confirm-heading">Pending Dangerous Action Confirmations</h2>
+        <button type="button" id="btn-refresh-confirmations" class="btn btn-secondary">Refresh</button>
+      </div>
+      <div id="pending-confirmations-list" class="list-container">
+        <p class="hint-text">No pending dangerous action confirmations.</p>
+      </div>
+    </section>
+
     <section id="section-pairing" class="card" aria-labelledby="pairing-heading">
       <div class="card-header-row">
         <h2 id="pairing-heading">Pending Pairing Requests</h2>
@@ -54,6 +64,81 @@
       <div id="paired-devices-list" class="list-container">
         <p class="hint-text">No paired devices yet.</p>
       </div>
+    </section>
+
+    <section id="section-dashboards" class="card" aria-labelledby="dashboards-heading">
+      <div class="card-header-row">
+        <h2 id="dashboards-heading">Dashboards &amp; Stream Deck Buttons</h2>
+        <div class="list-item-actions">
+          <select id="dash-select" class="select-input" style="min-width: 170px;"></select>
+          <button type="button" id="btn-dash-new" class="btn btn-primary">New</button>
+          <button type="button" id="btn-dash-rename" class="btn btn-secondary">Rename</button>
+          <button type="button" id="btn-dash-clone" class="btn btn-secondary">Clone</button>
+          <button type="button" id="btn-dash-delete" class="btn btn-danger">Delete</button>
+        </div>
+      </div>
+
+      <div id="dash-buttons-list" class="deck-preview-grid" style="margin-bottom: 1rem;">
+        <p class="hint-text">Loading dashboard buttons...</p>
+      </div>
+
+      <form id="dash-btn-form" class="btn-editor-form">
+        <h3 style="margin: 0 0 0.6rem 0; font-size: 0.95rem;">Add / Edit Button</h3>
+        <input type="hidden" id="btn-edit-id" value="" />
+        <div class="editor-grid">
+          <label class="editor-field">Title
+            <input type="text" id="btn-edit-title" class="text-input" placeholder="Mute Audio" required />
+          </label>
+          <label class="editor-field">Size
+            <select id="btn-edit-size" class="select-input">
+              <option value="1x1" selected>1x1</option>
+              <option value="2x1">2x1</option>
+              <option value="1x2">1x2</option>
+              <option value="2x2">2x2</option>
+            </select>
+          </label>
+          <label class="editor-field">Grid X
+            <input type="number" id="btn-edit-x" class="text-input" min="0" value="0" />
+          </label>
+          <label class="editor-field">Grid Y
+            <input type="number" id="btn-edit-y" class="text-input" min="0" value="0" />
+          </label>
+          <label class="editor-field">BG Color
+            <input type="text" id="btn-edit-bg" class="text-input" value="#1f6feb" />
+          </label>
+          <label class="editor-field">Text Color
+            <input type="text" id="btn-edit-fg" class="text-input" value="#ffffff" />
+          </label>
+          <label class="editor-field">Action Type
+            <select id="btn-edit-action-type" class="select-input">
+              <option value="audio">audio</option>
+              <option value="system">system</option>
+              <option value="command">command</option>
+              <option value="macro">macro</option>
+              <option value="web">web</option>
+              <option value="monitor">monitor</option>
+            </select>
+          </label>
+          <label class="editor-field">Behavior
+            <select id="btn-edit-behavior" class="select-input">
+              <option value="single">single</option>
+              <option value="toggle">toggle</option>
+              <option value="multi">multi</option>
+              <option value="display">display</option>
+            </select>
+          </label>
+        </div>
+        <label class="editor-field" style="margin-top: 0.5rem;">Configuration JSON
+          <textarea id="btn-edit-config" class="text-input" rows="2">{"operation":"mute_toggle"}</textarea>
+        </label>
+        <div class="control-row">
+          <label style="display:flex; align-items:center; gap:0.4rem; font-size:0.86rem;">
+            <input type="checkbox" id="btn-edit-confirm" /> Requires local confirmation
+          </label>
+          <button type="submit" id="btn-edit-save" class="btn btn-primary">Save Button</button>
+          <button type="button" id="btn-edit-reset" class="btn btn-secondary">Clear Form</button>
+        </div>
+      </form>
     </section>
 
     <section id="section-monitoring" class="card" aria-labelledby="mon-heading">
