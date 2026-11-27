@@ -345,84 +345,96 @@ Rules:
 
 #### GET `/api/v1/dashboards`
 
-Returns dashboards available to the requesting device.
+Returns dashboards available to the requesting device in the standard response envelope (`data.dashboards`).
 
-Permission: `Viewer`.
-
-#### GET `/api/v1/dashboards/{dashboard_id}`
-
-Returns dashboard metadata and layout resolved for the requesting device.
-
-Permission: `Viewer`.
+Permission: `Viewer` or `Controller`.
 
 #### GET `/api/v1/dashboards/active`
 
-Returns the active dashboard configuration for the requesting device.
+Returns the active dashboard configuration resolved for the requesting device (`dashboard`, `profile`, and `buttons` with their configured `action`).
 
-Permission: `Viewer`.
+Permission: `Viewer` or `Controller`.
 
 Selection priority:
 
-1. Device-specific dashboard override for the active dashboard.
-2. Shared dashboard configuration for the active dashboard.
+1. Device-specific `device` profile override for the active dashboard.
+2. `shared` profile configuration for the active dashboard.
 
-If no device-specific configuration exists, the shared configuration is used.
+If no device-specific configuration exists, the `shared` configuration is used.
+
+#### GET `/api/v1/dashboards/{dashboard_id}`
+
+Returns dashboard metadata and layout resolved for the requesting device (`device` profile prioritized over `shared`), or `404 NOT_FOUND` if not found.
+
+Permission: `Viewer` or `Controller`.
 
 #### POST `/api/v1/dashboards/{dashboard_id}/buttons/{button_id}/execute`
 
 Executes the action assigned to a dashboard button (canonical button-triggered endpoint).
 
-Permission: `Controller`.
+Permission: `Controller` (`Viewer` requests return `403 FORBIDDEN` and are logged in `audit_logs`).
 
 Example request:
 
 ```json
 {
-  "request_id": "UUID",
-  "client_timestamp": 1795600000000,
-  "parameters": {}
+  "request_id": "UUID"
 }
 ```
 
-The backend must:
+The backend:
 
-- Verify device authentication and `Controller` permission.
-- Verify the button exists on a dashboard accessible to the device and load its configured action.
-- Validate all parameters against the action type and allowlist rules.
-- Enforce idempotency on `(device_id, request_id)` to prevent duplicate execution.
-- Check whether the action is dangerous; if so, create an **in-memory** pending confirmation record for local desktop approval (never persisted as an executable request) and return `pending_confirmation`.
-- Record outcomes in persistent `action_logs` and `audit_logs`.
+- Verifies device authentication and `Controller` permission.
+- Verifies the button exists on a profile accessible to the requesting device for `dashboard_id` and loads its configured action.
+- Validates all parameters against the action type, Wayland/session rules, URL scheme/SSRF rules, and command allowlist rules (`400 BAD_REQUEST` or `422 UNSUPPORTED` on invalid/unsupported requests).
+- Enforces idempotency on `(device_id, request_id)` via `action_logs` to prevent duplicate execution.
+- Checks whether the action is dangerous; if so, creates an **in-memory** pending confirmation record in `PendingConfirmationRegistry` for local desktop approval (never persisted as an executable request) and returns `status: "pending_confirmation"`.
+- Records terminal outcomes in persistent `action_logs` and `audit_logs`.
 
-Dangerous operations must never execute before local desktop approval is obtained (see `SECURITY.md` §7.4).
+Dangerous operations never execute before local desktop approval is obtained (see `SECURITY.md` §7.4).
 
 ### 4.5 Actions
 
 #### POST `/api/v1/actions/execute`
 
-Executes an authorized configured action by `action_id` using the same validation, idempotency, and confirmation pipeline as button execution.
+Executes an authorized configured action by `action_id` using the same validation, `(device_id, request_id)` idempotency, and local confirmation pipeline as button execution.
 
-Permission: `Controller`.
+Permission: `Controller` (`Viewer` requests return `403 FORBIDDEN` and are logged in `audit_logs`).
 
 Example request:
 
 ```json
 {
   "request_id": "UUID",
-  "action_id": "UUID",
-  "parameters": {
-    "value": 50
-  }
+  "action_id": "UUID"
 }
 ```
 
-Example response:
+Example response (immediate execution):
 
 ```json
 {
   "success": true,
   "data": {
+    "status": "executed",
     "execution_id": "UUID",
-    "status": "success"
+    "cached": false,
+    "result_json": "{\"ok\":true}"
+  },
+  "error": null,
+  "timestamp": 1795600000000
+}
+```
+
+Example response (dangerous action awaiting local desktop approval):
+
+```json
+{
+  "success": true,
+  "data": {
+    "status": "pending_confirmation",
+    "execution_id": "UUID",
+    "expires_at_ms": 1795600060000
   },
   "error": null,
   "timestamp": 1795600000000
@@ -442,9 +454,9 @@ The backend must never accept arbitrary unauthenticated shell commands.
 
 #### GET `/api/v1/actions/{execution_id}`
 
-Returns the execution status and sanitized result of an action initiated by the requesting device.
+Returns the execution status and sanitized result (`execution_id`, `action_id`, `action_type`, `status`, `result_json`, `failure_reason`, `executed_at`, `duration_ms`) of an action initiated by the requesting device.
 
-Permission: `Controller` (strictly scoped to executions owned by the requesting `device_id`; local Admin views all execution logs via Tauri IPC).
+Permission: `Controller` (strictly scoped to executions owned by the requesting `device_id`; queries for another device's `execution_id` or missing IDs return `404 NOT_FOUND`; local Admin views all execution logs via Tauri IPC).
 
 ### 4.6 Monitoring
 
@@ -606,9 +618,9 @@ Supported message types:
 | `monitoring.update` | Updated monitoring values (changed fields) |
 | `monitoring.snapshot` | Initial full monitoring snapshot after authentication |
 | `device.status` | Device role or connection status changed |
-| `dashboard.updated` | Active dashboard configuration changed |
-| `action.result` | Action execution terminal or progress result (`running`, `success`, `failed`, `rejected`, `cancelled`) |
-| `action.confirmation_required` | Informational notice that a dangerous action is awaiting local desktop approval (cannot be approved remotely) |
+| `dashboard.updated` | Active dashboard configuration resolved for the requesting device (sent in response to `dashboard.refresh`) |
+| `action.result` | Action execution result (`status`: `"success"` with `execution_id`, `cached`, `result`; or `"cancelled"` with `execution_id`) |
+| `action.confirmation_required` | Informational notice that a dangerous action is awaiting local desktop approval (`execution_id`, `status: "pending_confirmation"`, `expires_at_ms`; cannot be approved remotely) |
 | `server.warning` | Important server warning (e.g., shutdown notice) |
 | `server.error` | Server-side error |
 | `pong` | Heartbeat response |
@@ -646,11 +658,11 @@ Supported message types:
 | `ping` | `Viewer` | Connection heartbeat |
 | `monitoring.subscribe` | `Viewer` | Subscribe to monitoring updates |
 | `monitoring.unsubscribe` | `Viewer` | Stop receiving monitoring updates |
-| `dashboard.refresh` | `Viewer` | Request refreshed active dashboard configuration |
-| `action.execute` | `Controller` | Request execution of a permitted configured action |
-| `action.cancel` | `Controller` | Cancel **this device's own** in-memory pending dangerous action request (never approves) |
+| `dashboard.refresh` | `Viewer` / `Controller` | Request refreshed active dashboard configuration (`dashboard.updated`) |
+| `action.execute` | `Controller` | Request execution of a configured action by `action_id` or `(dashboard_id, button_id)` with optional `request_id` |
+| `action.cancel` | `Controller` | Cancel **this device's own** in-memory pending dangerous action request (`execution_id`; never approves) |
 
-Example `auth` message (sent immediately after `wss://` open):
+Example `auth` message (sent immediately after `ws://` open):
 
 ```json
 {
@@ -659,6 +671,19 @@ Example `auth` message (sent immediately after `wss://` open):
   "timestamp": 1795600000000,
   "data": {
     "device_token": "<credential_id>.<256bit_base64url_secret>"
+  }
+}
+```
+
+Example `action.execute` message:
+
+```json
+{
+  "type": "action.execute",
+  "request_id": "UUID",
+  "data": {
+    "dashboard_id": "UUID",
+    "button_id": "UUID"
   }
 }
 ```
@@ -679,7 +704,7 @@ Example `action.cancel` message:
 Rules:
 
 - Every client message must be validated against the authenticated device's current role (`Viewer` or `Controller`).
-- Remote devices must **never** be allowed to approve dangerous operations; any unrecognized or forbidden approval message type must be rejected and logged in `audit_logs`.
+- Remote devices must **never** be allowed to approve or reject dangerous operations; forbidden approval message types (`action.confirmation`, `action.approve`, `action.reject`) are immediately rejected with `server.error` (`FORBIDDEN`) and logged in `audit_logs` (`action_remote_approval_forbidden`).
 - **`action.cancel` ownership, atomicity, and concurrency rules (see `SECURITY.md` §7.4):**
   - The backend first verifies `pending_entry.origin_device_id == authenticated_session.device_id`. If the pending action belongs to another device, the backend does **not** mutate state, sends `server.error` with code `FORBIDDEN`, and logs an unauthorized attempt in `audit_logs`.
   - Transitions out of in-memory `PendingConfirmation` (`ApprovedForExecution`, `RejectedLocal`, `CancelledRemote`, `CancelledTimeout`, `CancelledShutdown`) are serialized through a single atomic registry lock/remove operation so a pending action executes **at most once**.
