@@ -167,29 +167,150 @@
     .hidden {
       display: none;
     }
+    .top-bar {
+      background-color: #161b22;
+      border: 1px solid #2b333d;
+      border-radius: 6px;
+      padding: 8px 10px;
+      margin-bottom: 10px;
+      overflow: hidden;
+    }
+    .top-bar-left {
+      float: left;
+      line-height: 28px;
+    }
+    .top-bar-right {
+      float: right;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 10px;
+      font-size: 12px;
+      font-weight: bold;
+      background-color: #21262d;
+      border: 1px solid #30363d;
+      margin-right: 6px;
+    }
+    .tab-bar {
+      margin-bottom: 12px;
+      overflow: hidden;
+    }
+    .tab-btn {
+      display: inline-block;
+      width: 32%;
+      box-sizing: border-box;
+      text-align: center;
+      background-color: #1b222c;
+      color: #8b949e;
+      border: 1px solid #2b333d;
+      border-radius: 6px;
+      padding: 10px 4px;
+      margin-right: 1.5%;
+      font-size: 14px;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    .tab-btn-last {
+      margin-right: 0;
+    }
+    .tab-btn.active {
+      background-color: #1f6feb;
+      border-color: #388bfd;
+      color: #ffffff;
+    }
+    .deck-selector-bar {
+      margin-bottom: 10px;
+    }
+    .deck-strip {
+      margin-top: 6px;
+    }
+    .deck-pill {
+      display: inline-block;
+      background-color: #21262d;
+      color: #c9d1d9;
+      border: 1px solid #30363d;
+      border-radius: 14px;
+      padding: 6px 12px;
+      font-size: 13px;
+      margin: 4px 6px 0 0;
+      cursor: pointer;
+    }
+    .deck-pill.active {
+      background-color: #1f6feb;
+      border-color: #388bfd;
+      color: #ffffff;
+    }
+    .viewer-banner {
+      background-color: #1f242c;
+      border: 1px solid #3b4450;
+      border-radius: 6px;
+      padding: 8px 10px;
+      margin-bottom: 10px;
+      font-size: 12px;
+      color: #f2cc60;
+    }
     .deck-grid {
+      position: relative;
       display: block;
+      width: 100%;
+      min-height: 60px;
       margin-top: 8px;
     }
     .deck-btn {
-      display: inline-block;
-      vertical-align: top;
+      position: absolute;
+      display: block;
       box-sizing: border-box;
-      border: 1px solid #30363d;
+      border: 2px solid #30363d;
       border-radius: 8px;
-      padding: 10px;
-      margin: 0 2% 8px 0;
+      padding: 6px;
       text-align: center;
-      font-size: 14px;
+      font-size: 13px;
       font-weight: bold;
       color: #ffffff;
       background-color: #1f6feb;
       cursor: pointer;
+      overflow: hidden;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
     }
-    .deck-btn-1x1 { width: 48%; height: 64px; }
-    .deck-btn-2x1 { width: 98%; height: 64px; }
-    .deck-btn-1x2 { width: 48%; height: 136px; }
-    .deck-btn-2x2 { width: 98%; height: 136px; }
+    .deck-btn-icon {
+      display: block;
+      font-size: 18px;
+      line-height: 1.2;
+      margin-bottom: 2px;
+    }
+    .deck-btn-title {
+      display: block;
+      word-wrap: break-word;
+      overflow: hidden;
+    }
+    .deck-btn-pressed {
+      opacity: 0.78;
+      border-color: #ffffff;
+    }
+    .deck-btn-sending {
+      border-color: #f2cc60;
+    }
+    .deck-btn-success {
+      border-color: #7ee787;
+    }
+    .deck-btn-error {
+      border-color: #ff7b72;
+    }
+    .deck-btn-locked {
+      opacity: 0.55;
+      cursor: default;
+    }
+    .deck-btn-display {
+      border-style: dashed;
+      cursor: default;
+    }
+    .deck-btn-toggle-on {
+      border-color: #7ee787;
+      box-shadow: inset 0 0 0 2px #7ee787;
+    }
     .deck-pending-bar {
       background-color: #3b2d12;
       border: 1px solid #9e6a03;
@@ -205,58 +326,105 @@
   <div class="wrap">
     <div class="header">
       <h1>MintDeck Remote Dashboard</h1>
-      <p class="subtitle">Phase 4 QR Connection &amp; Device Pairing (ES5 / iOS 9 Safari compatible)</p>
+      <p class="subtitle">HTTP + WebSocket (unencrypted LAN) &mdash; iOS 9 Safari ES5</p>
     </div>
 
-    <div class="notice">
-      Connection mode: <strong>HTTP + WebSocket (unencrypted)</strong>. Designed strictly for use on your private local home network.
+    <div class="top-bar">
+      <div class="top-bar-left">
+        <span id="top-conn-badge" class="badge status-warn">Bağlantı yok</span>
+        <span id="top-role-badge" class="badge">Viewer</span>
+      </div>
+      <div class="top-bar-right">
+        <button type="button" id="btn-top-refresh" class="btn btn-secondary" style="margin:0;padding:5px 10px;font-size:12px;">Yenile</button>
+      </div>
     </div>
 
-    <div class="card">
-      <h2>Device Pairing &amp; Identity</h2>
-      <div class="row">
-        <span class="label">Device ID:</span>
-        <span id="dev-id">—</span>
-      </div>
-      <div class="row">
-        <span class="label">Pairing Status:</span>
-        <span id="pair-status" class="status-warn">Initializing...</span>
-      </div>
-      <div class="row">
-        <span class="label">Assigned Role:</span>
-        <span id="pair-role">—</span>
-      </div>
-      <button type="button" id="btn-pair-retry" class="btn">Request Pairing</button>
-      <button type="button" id="btn-pair-reset" class="btn btn-secondary">Forget Local Token</button>
+    <div class="tab-bar" id="main-tabs">
+      <button type="button" class="tab-btn active" data-tab="deck">Deck</button>
+      <button type="button" class="tab-btn" data-tab="monitoring">Canlı İzleme</button>
+      <button type="button" class="tab-btn tab-btn-last" data-tab="history">Grafikler</button>
     </div>
 
-    <div class="card" id="section-deck">
-      <h2>Stream Deck</h2>
-      <div id="deck-pending-bar" class="deck-pending-bar hidden">
-        <span id="deck-pending-msg">Masaüstünde onay bekleniyor...</span>
-        <button type="button" id="btn-deck-cancel" class="btn btn-secondary" style="margin-left:8px;">İptal Et</button>
+    <div id="tab-deck">
+      <div class="card" id="section-deck">
+        <h2>Stream Deck</h2>
+        <div id="deck-viewer-banner" class="viewer-banner hidden">
+          Salt-okunur (Viewer) modu: butonlar kilitli, aksiyon çalıştırılamaz.
+        </div>
+        <div id="deck-selector-bar" class="deck-selector-bar hidden">
+          <label for="deck-select" class="subtitle" style="margin-right:6px;">Dashboard:</label>
+          <select id="deck-select" class="hist-select"></select>
+          <div id="deck-strip" class="deck-strip"></div>
+        </div>
+        <div id="deck-pending-bar" class="deck-pending-bar hidden">
+          <span id="deck-pending-msg">Masaüstünde onay bekleniyor...</span>
+          <button type="button" id="btn-deck-cancel" class="btn btn-secondary" style="margin-left:8px;">İptal Et</button>
+        </div>
+        <div id="deck-status" class="subtitle">Connect to load dashboard buttons.</div>
+        <div id="deck-grid" class="deck-grid"></div>
       </div>
-      <div id="deck-status" class="subtitle">Connect to load dashboard buttons.</div>
-      <div id="deck-grid" class="deck-grid"></div>
+
+      <div class="card">
+        <h2>
+          Bağlantı &amp; Eşleştirme
+          <button type="button" id="btn-toggle-diag" class="btn btn-secondary" style="float:right;margin:0;padding:3px 8px;font-size:12px;">Gizle/Göster</button>
+        </h2>
+        <div id="diag-panel">
+          <div class="notice">
+            Connection mode: <strong>HTTP + WebSocket (unencrypted)</strong>. Designed strictly for use on your private local home network.
+          </div>
+          <div class="row">
+            <span class="label">Device ID:</span>
+            <span id="dev-id">—</span>
+          </div>
+          <div class="row">
+            <span class="label">Pairing Status:</span>
+            <span id="pair-status" class="status-warn">Initializing...</span>
+          </div>
+          <div class="row">
+            <span class="label">Assigned Role:</span>
+            <span id="pair-role">—</span>
+          </div>
+          <div class="row">
+            <span class="label">Socket State:</span>
+            <span id="ws-status" class="status-warn">Disconnected</span>
+          </div>
+          <div class="row">
+            <span class="label">Last Pong:</span>
+            <span id="ws-pong">—</span>
+          </div>
+          <button type="button" id="btn-pair-retry" class="btn">Request Pairing</button>
+          <button type="button" id="btn-pair-reset" class="btn btn-secondary">Forget Local Token</button>
+          <button type="button" id="btn-ws-connect" class="btn">Connect WS</button>
+          <button type="button" id="btn-ws-ping" class="btn btn-secondary">Send Ping</button>
+          <button type="button" id="btn-ws-close" class="btn btn-secondary">Disconnect</button>
+          <div style="margin-top:10px;">
+            <div id="log-box" class="log-box">Ready.</div>
+          </div>
+        </div>
+      </div>
     </div>
 
-    <div class="card">
-      <h2>Live System Monitoring</h2>
-      <div class="row"><span class="label">CPU:</span><span id="m-cpu">—</span></div>
-      <div class="row"><span class="label">RAM:</span><span id="m-ram">—</span></div>
-      <div class="row"><span class="label">Disk:</span><span id="m-disk">—</span></div>
-      <div class="row"><span class="label">Network:</span><span id="m-net">—</span></div>
-      <div class="row"><span class="label">GPUs:</span></div>
-      <div id="m-gpu" class="log-box" style="margin-bottom:8px;">Unavailable</div>
-      <div class="row">
-        <span class="label">Top Processes:</span>
-        <button type="button" id="btn-sort-cpu" class="btn btn-secondary">Sort: CPU</button>
-        <button type="button" id="btn-sort-ram" class="btn btn-secondary">Sort: RAM</button>
+    <div id="tab-monitoring" class="hidden">
+      <div class="card">
+        <h2>Live System Monitoring</h2>
+        <div class="row"><span class="label">CPU:</span><span id="m-cpu">—</span></div>
+        <div class="row"><span class="label">RAM:</span><span id="m-ram">—</span></div>
+        <div class="row"><span class="label">Disk:</span><span id="m-disk">—</span></div>
+        <div class="row"><span class="label">Network:</span><span id="m-net">—</span></div>
+        <div class="row"><span class="label">GPUs:</span></div>
+        <div id="m-gpu" class="log-box" style="margin-bottom:8px;">Unavailable</div>
+        <div class="row">
+          <span class="label">Top Processes:</span>
+          <button type="button" id="btn-sort-cpu" class="btn btn-secondary">Sort: CPU</button>
+          <button type="button" id="btn-sort-ram" class="btn btn-secondary">Sort: RAM</button>
+        </div>
+        <div id="m-procs" class="log-box">Waiting for monitoring data...</div>
       </div>
-      <div id="m-procs" class="log-box">Waiting for monitoring data...</div>
     </div>
 
-    <div class="card" id="section-history">
+    <div id="tab-history" class="hidden">
+      <div class="card" id="section-history">
       <h2>Monitoring History &amp; Charts</h2>
       <div class="history-toolbar" id="hist-range-bar">
         <button type="button" class="range-btn" data-range-ms="live">Canlı</button>
@@ -316,26 +484,6 @@
         <div class="chart-canvas-wrap"><canvas id="chart-disk" class="chart-canvas"></canvas></div>
       </div>
     </div>
-
-    <div class="card">
-      <h2>WebSocket Connection (/api/v1/ws)</h2>
-      <div class="row">
-        <span class="label">Socket State:</span>
-        <span id="ws-status" class="status-warn">Disconnected</span>
-      </div>
-      <div class="row">
-        <span class="label">Last Pong:</span>
-        <span id="ws-pong">—</span>
-      </div>
-      <button type="button" id="btn-ws-connect" class="btn">Connect WS</button>
-      <button type="button" id="btn-ws-ping" class="btn btn-secondary">Send Ping</button>
-      <button type="button" id="btn-ws-close" class="btn btn-secondary">Disconnect</button>
-    </div>
-
-    <div class="card">
-      <h2>Diagnostic Log</h2>
-      <div id="log-box" class="log-box">Ready.</div>
-    </div>
   </div>
 
   <script type="text/javascript" src="/dashboard/js/charts.js"></script>
@@ -360,7 +508,13 @@
       var pendingRequestId = null;
       var pendingClaimSecret = null;
       var activeDashboard = null;
+      var dashboardsList = [];
+      var selectedDashboardId = null;
+      var activeTab = "deck";
       var pendingExecutionId = null;
+      var lastExecutedButtonId = null;
+      var toggleStates = {};
+      var buttonFeedbackTimers = {};
 
       function byId(id) {
         return document.getElementById(id);
@@ -588,6 +742,57 @@
         }
       }
 
+      function updateTopStatus(connText, connClass) {
+        if (connText) {
+          setText("top-conn-badge", connText, "badge " + (connClass || "status-warn"));
+        }
+        var roleLabel = assignedRole === "controller" ? "Controller" : "Viewer";
+        setText("top-role-badge", roleLabel, "badge " + (assignedRole === "controller" ? "status-ok" : "status-warn"));
+        updateViewerBanner();
+      }
+
+      function updateViewerBanner() {
+        var banner = byId("deck-viewer-banner");
+        if (!banner) { return; }
+        if (assignedRole !== "controller") {
+          banner.className = "viewer-banner";
+        } else {
+          banner.className = "viewer-banner hidden";
+        }
+      }
+
+      function switchTab(tabName) {
+        activeTab = tabName;
+        var tabs = ["deck", "monitoring", "history"];
+        for (var i = 0; i < tabs.length; i++) {
+          var pane = byId("tab-" + tabs[i]);
+          if (pane) {
+            pane.className = (tabs[i] === tabName) ? "" : "hidden";
+          }
+        }
+        var bar = byId("main-tabs");
+        if (bar) {
+          var btns = bar.getElementsByTagName("button");
+          for (var j = 0; j < btns.length; j++) {
+            var isLast = btns[j].className.indexOf("tab-btn-last") !== -1;
+            var isAct = btns[j].getAttribute("data-tab") === tabName;
+            btns[j].className = "tab-btn" + (isLast ? " tab-btn-last" : "") + (isAct ? " active" : "");
+          }
+        }
+        if (tabName === "deck") {
+          layoutDeckGrid();
+        } else if (tabName === "history") {
+          redrawHistCharts();
+          refreshHistoryCharts();
+        }
+      }
+
+      function setDiagCollapsed(collapsed) {
+        var panel = byId("diag-panel");
+        if (!panel) { return; }
+        panel.className = collapsed ? "hidden" : "";
+      }
+
       function disconnectWs() {
         clearWsTimers();
         if (ws) {
@@ -595,15 +800,18 @@
           ws = null;
         }
         setText("ws-status", "Disconnected", "status-warn");
+        updateTopStatus("Bağlantı yok", "status-err");
       }
 
       function connectWs() {
         if (!deviceToken) {
           appendLog("Cannot connect WS before pairing completes");
+          updateTopStatus("Eşleştirme gerekli", "status-warn");
           return;
         }
         if (typeof window.WebSocket === "undefined") {
           setText("ws-status", "Unsupported Browser", "status-err");
+          updateTopStatus("Desteklenmiyor", "status-err");
           return;
         }
 
@@ -611,17 +819,20 @@
 
         var url = "ws://" + window.location.host + "/api/v1/ws";
         setText("ws-status", "Connecting...", "status-warn");
+        updateTopStatus("Yeniden bağlanıyor...", "status-warn");
         appendLog("Connecting to " + url);
 
         try {
           ws = new window.WebSocket(url);
         } catch (err) {
           setText("ws-status", "Connection Error", "status-err");
+          updateTopStatus("Bağlantı yok", "status-err");
           return;
         }
 
         ws.onopen = function () {
           setText("ws-status", "Authenticating...", "status-warn");
+          updateTopStatus("Yeniden bağlanıyor...", "status-warn");
           ws.send(JSON.stringify({
             type: "auth",
             token: deviceToken,
@@ -637,18 +848,30 @@
               setText("ws-status", "Authenticated (WS)", "status-ok");
               setText("pair-status", "Paired & Connected", "status-ok");
               assignedRole = msg.role || "viewer";
+              safeSetStorage(STORAGE_ROLE, assignedRole);
               setText("pair-role", assignedRole, "status-ok");
+              updateTopStatus("Bağlı", "status-ok");
+              setDiagCollapsed(true);
               appendLog("WS authenticated as " + assignedRole);
               ws.send(JSON.stringify({
                 type: "monitoring.subscribe",
                 categories: ["cpu", "memory", "disk", "network", "gpu", "processes"]
               }));
-              ws.send(JSON.stringify({ type: "dashboard.refresh" }));
+              loadDashboardsList();
+              if (selectedDashboardId) {
+                loadDashboardById(selectedDashboardId);
+              } else {
+                ws.send(JSON.stringify({ type: "dashboard.refresh" }));
+              }
               sendPing();
               pingIntervalId = window.setInterval(sendPing, PING_INTERVAL_MS);
-              refreshHistoryCharts();
+              if (activeTab === "history") {
+                refreshHistoryCharts();
+              }
             } else if (msg && msg.type === "dashboard.updated" && msg.data) {
-              renderMobileDeck(msg.data);
+              if (!selectedDashboardId || (msg.data.dashboard && msg.data.dashboard.id === selectedDashboardId)) {
+                renderMobileDeck(msg.data);
+              }
             } else if (msg && msg.type === "action.confirmation_required" && msg.data) {
               showDeckPendingBar(msg.data.execution_id);
             } else if (msg && msg.type === "action.result" && msg.data) {
@@ -657,7 +880,7 @@
               renderRemoteMonitoring(msg.data);
               if (histLiveBuffer) {
                 histLiveBuffer.pushSnapshot(msg.data);
-                if (histLiveMode) {
+                if (histLiveMode && activeTab === "history") {
                   renderLiveDashboardCharts();
                 }
               }
@@ -669,10 +892,15 @@
               setText("ws-pong", new Date().toLocaleTimeString(), "status-ok");
             } else if (msg && msg.type === "server.error") {
               appendLog("Server error: " + msg.code + " - " + msg.message);
+              if (lastExecutedButtonId) {
+                flashButtonState(lastExecutedButtonId, "error");
+              }
               if (msg.code === "UNAUTHORIZED") {
                 safeRemoveStorage(STORAGE_TOKEN);
                 deviceToken = null;
                 setText("pair-status", "Token rejected/revoked; re-pair required", "status-err");
+                updateTopStatus("Bağlantı yok", "status-err");
+                setDiagCollapsed(false);
               }
             }
           } catch (err) {
@@ -682,12 +910,14 @@
 
         ws.onerror = function () {
           setText("ws-status", "Socket Error", "status-err");
+          updateTopStatus("Bağlantı yok", "status-err");
         };
 
         ws.onclose = function (event) {
           clearWsTimers();
           var code = event && typeof event.code === "number" ? event.code : 0;
           setText("ws-status", "Closed (code " + code + ")", "status-warn");
+          updateTopStatus("Bağlantı yok", "status-err");
           appendLog("WS closed (code=" + code + ")");
           ws = null;
         };
@@ -1032,7 +1262,7 @@
       }
 
       function renderLiveDashboardCharts() {
-        if (!histLiveMode || !histLiveBuffer || document.hidden) {
+        if (!histLiveMode || !histLiveBuffer || document.hidden || activeTab !== "history") {
           return;
         }
         var gpuSrcs = histLiveBuffer.getSourcesByPrefix("gpu:");
@@ -1050,6 +1280,9 @@
       }
 
       function refreshHistoryCharts() {
+        if (activeTab !== "history") {
+          return;
+        }
         if (histLiveMode) {
           renderLiveDashboardCharts();
           return;
@@ -1195,6 +1428,72 @@
         if (bar) { bar.className = "deck-pending-bar hidden"; }
       }
 
+      function findDeckButtonElement(buttonId) {
+        var grid = byId("deck-grid");
+        if (!grid || !buttonId) { return null; }
+        var btns = grid.getElementsByTagName("button");
+        for (var i = 0; i < btns.length; i++) {
+          if (btns[i].getAttribute("data-btn-id") === buttonId) {
+            return btns[i];
+          }
+        }
+        return null;
+      }
+
+      function stripStateClasses(cls) {
+        return cls
+          .replace(/\bdeck-btn-sending\b/g, "")
+          .replace(/\bdeck-btn-success\b/g, "")
+          .replace(/\bdeck-btn-error\b/g, "")
+          .replace(/\s+/g, " ")
+          .replace(/^\s+|\s+$/g, "");
+      }
+
+      function flashButtonState(buttonId, stateName) {
+        var el = findDeckButtonElement(buttonId);
+        if (!el) { return; }
+        if (buttonFeedbackTimers[buttonId]) {
+          window.clearTimeout(buttonFeedbackTimers[buttonId]);
+          buttonFeedbackTimers[buttonId] = null;
+        }
+        el.className = stripStateClasses(el.className) + " deck-btn-" + stateName;
+        if (stateName === "success" || stateName === "error") {
+          buttonFeedbackTimers[buttonId] = window.setTimeout(function () {
+            var cur = findDeckButtonElement(buttonId);
+            if (cur) {
+              cur.className = stripStateClasses(cur.className);
+            }
+          }, 900);
+        }
+      }
+
+      function updateToggleIndicator(buttonId, resultObj) {
+        if (!buttonId || !activeDashboard || !activeDashboard.buttons) { return; }
+        var btnMeta = null;
+        for (var i = 0; i < activeDashboard.buttons.length; i++) {
+          if (activeDashboard.buttons[i].id === buttonId) {
+            btnMeta = activeDashboard.buttons[i];
+            break;
+          }
+        }
+        if (!btnMeta || !btnMeta.action || btnMeta.action.behavior_type !== "toggle") {
+          return;
+        }
+        var isOn = !toggleStates[buttonId];
+        if (resultObj && typeof resultObj === "object") {
+          if (typeof resultObj.active === "boolean") { isOn = resultObj.active; }
+          else if (typeof resultObj.muted === "boolean") { isOn = resultObj.muted; }
+          else if (typeof resultObj.enabled === "boolean") { isOn = resultObj.enabled; }
+          else if (typeof resultObj.state === "string") { isOn = (resultObj.state === "on" || resultObj.state === "active"); }
+        }
+        toggleStates[buttonId] = isOn;
+        var el = findDeckButtonElement(buttonId);
+        if (el) {
+          var cleaned = el.className.replace(/\bdeck-btn-toggle-on\b/g, "").replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "");
+          el.className = isOn ? (cleaned + " deck-btn-toggle-on") : cleaned;
+        }
+      }
+
       function handleDeckActionResult(data) {
         if (!data) { return; }
         if (pendingExecutionId && data.execution_id === pendingExecutionId) {
@@ -1202,21 +1501,221 @@
         }
         if (data.status === "success") {
           setText("deck-status", "Başarılı", "status-ok");
+          if (lastExecutedButtonId) {
+            flashButtonState(lastExecutedButtonId, "success");
+            var resObj = data.result || null;
+            if (!resObj && data.result_json) {
+              try { resObj = JSON.parse(data.result_json); } catch (e) { resObj = null; }
+            }
+            updateToggleIndicator(lastExecutedButtonId, resObj);
+          }
         } else if (data.status === "rejected") {
           setText("deck-status", "Reddedildi", "status-err");
+          if (lastExecutedButtonId) { flashButtonState(lastExecutedButtonId, "error"); }
         } else if (data.status === "cancelled") {
           setText("deck-status", "İptal edildi", "status-warn");
+          if (lastExecutedButtonId) { flashButtonState(lastExecutedButtonId, "error"); }
         } else {
           setText("deck-status", "Hata: " + (data.failure_reason || data.status), "status-err");
+          if (lastExecutedButtonId) { flashButtonState(lastExecutedButtonId, "error"); }
         }
+      }
+
+      function canPlaceCells(occupied, col, row, w, h, cols) {
+        if (col < 0 || row < 0 || col + w > cols) {
+          return false;
+        }
+        for (var r = row; r < row + h; r++) {
+          if (!occupied[r]) { continue; }
+          for (var c = col; c < col + w; c++) {
+            if (occupied[r][c]) {
+              return false;
+            }
+          }
+        }
+        return true;
+      }
+
+      function markCells(occupied, col, row, w, h) {
+        for (var r = row; r < row + h; r++) {
+          if (!occupied[r]) { occupied[r] = {}; }
+          for (var c = col; c < col + w; c++) {
+            occupied[r][c] = true;
+          }
+        }
+      }
+
+      function layoutDeckGrid() {
+        var grid = byId("deck-grid");
+        if (!grid || !activeDashboard || !activeDashboard.buttons) { return; }
+        var buttons = activeDashboard.buttons;
+        if (buttons.length === 0) {
+          grid.style.height = "60px";
+          return;
+        }
+        var gridWidth = grid.clientWidth || (window.innerWidth - 40) || 280;
+        var winW = window.innerWidth || gridWidth;
+        var cols = (winW <= 480) ? (winW >= 360 ? 3 : 2) : 4;
+        if (winW > 480) {
+          for (var m = 0; m < buttons.length; m++) {
+            var rightEdge = (buttons[m].grid_x || 0) + (buttons[m].width_cells || 1);
+            if (rightEdge > cols) {
+              cols = rightEdge;
+            }
+          }
+        }
+        var gap = 8;
+        var cellSize = Math.floor((gridWidth - (cols - 1) * gap) / cols);
+        if (cellSize < 44) {
+          cellSize = 44;
+        }
+
+        var occupied = [];
+        var placements = [];
+        var maxRow = 1;
+
+        for (var i = 0; i < buttons.length; i++) {
+          var b = buttons[i];
+          var w = b.width_cells || 1;
+          var h = b.height_cells || 1;
+          if (w < 1) { w = 1; }
+          if (h < 1) { h = 1; }
+          if (w > cols) { w = cols; }
+
+          var gx = (typeof b.grid_x === "number" && b.grid_x >= 0) ? b.grid_x : 0;
+          var gy = (typeof b.grid_y === "number" && b.grid_y >= 0) ? b.grid_y : 0;
+
+          if (!canPlaceCells(occupied, gx, gy, w, h, cols)) {
+            var placed = false;
+            for (var r = 0; r < 64 && !placed; r++) {
+              for (var c = 0; c <= cols - w; c++) {
+                if (canPlaceCells(occupied, c, r, w, h, cols)) {
+                  gx = c;
+                  gy = r;
+                  placed = true;
+                  break;
+                }
+              }
+            }
+          }
+          markCells(occupied, gx, gy, w, h);
+          if (gy + h > maxRow) {
+            maxRow = gy + h;
+          }
+          placements.push({
+            id: b.id,
+            left: gx * (cellSize + gap),
+            top: gy * (cellSize + gap),
+            width: w * cellSize + (w - 1) * gap,
+            height: h * cellSize + (h - 1) * gap
+          });
+        }
+
+        grid.style.height = (maxRow * cellSize + (maxRow - 1) * gap) + "px";
+
+        for (var p = 0; p < placements.length; p++) {
+          var item = placements[p];
+          var el = findDeckButtonElement(item.id);
+          if (el) {
+            el.style.left = item.left + "px";
+            el.style.top = item.top + "px";
+            el.style.width = item.width + "px";
+            el.style.height = item.height + "px";
+          }
+        }
+      }
+
+      function bindTouchFeedback(el) {
+        function addPress() {
+          if (el.className.indexOf("deck-btn-pressed") === -1) {
+            el.className = el.className + " deck-btn-pressed";
+          }
+        }
+        function removePress() {
+          el.className = el.className.replace(/\bdeck-btn-pressed\b/g, "").replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "");
+        }
+        el.ontouchstart = addPress;
+        el.ontouchend = removePress;
+        el.ontouchcancel = removePress;
+        el.onmousedown = addPress;
+        el.onmouseup = removePress;
+        el.onmouseleave = removePress;
+      }
+
+      function renderDashboardSelector() {
+        var bar = byId("deck-selector-bar");
+        var sel = byId("deck-select");
+        var strip = byId("deck-strip");
+        if (!bar || !sel || !strip) { return; }
+        if (!dashboardsList || dashboardsList.length === 0) {
+          bar.className = "deck-selector-bar hidden";
+          return;
+        }
+        bar.className = "deck-selector-bar";
+        sel.innerHTML = "";
+        strip.innerHTML = "";
+        var currentId = selectedDashboardId || (activeDashboard && activeDashboard.dashboard ? activeDashboard.dashboard.id : null);
+        for (var i = 0; i < dashboardsList.length; i++) {
+          var d = dashboardsList[i];
+          var opt = document.createElement("option");
+          opt.value = d.id;
+          opt.textContent = d.name + (d.is_default ? " (Varsayılan)" : "");
+          if (d.id === currentId) { opt.selected = true; }
+          sel.appendChild(opt);
+
+          var pill = document.createElement("button");
+          pill.type = "button";
+          pill.className = "deck-pill" + (d.id === currentId ? " active" : "");
+          pill.textContent = d.name;
+          pill.setAttribute("data-dash-id", d.id);
+          pill.onclick = function () {
+            selectDashboardById(this.getAttribute("data-dash-id"));
+          };
+          strip.appendChild(pill);
+        }
+      }
+
+      function loadDashboardsList() {
+        if (!deviceToken) { return; }
+        getJsonWithBearer("/api/v1/dashboards", function (st, body) {
+          if (st === 200 && body && body.success && body.data && body.data.dashboards) {
+            dashboardsList = body.data.dashboards;
+            renderDashboardSelector();
+          }
+        });
+      }
+
+      function loadDashboardById(dashId) {
+        if (!deviceToken || !dashId) { return; }
+        getJsonWithBearer("/api/v1/dashboards/" + encodeURIComponent(dashId), function (st, body) {
+          if (st === 200 && body && body.success && body.data) {
+            selectedDashboardId = dashId;
+            renderMobileDeck(body.data);
+            renderDashboardSelector();
+          }
+        });
+      }
+
+      function selectDashboardById(dashId) {
+        if (!dashId) { return; }
+        selectedDashboardId = dashId;
+        renderDashboardSelector();
+        loadDashboardById(dashId);
       }
 
       function renderMobileDeck(dash) {
         activeDashboard = dash;
+        if (dash && dash.dashboard && dash.dashboard.id && !selectedDashboardId) {
+          selectedDashboardId = dash.dashboard.id;
+        }
+        renderDashboardSelector();
+        updateViewerBanner();
+
         var grid = byId("deck-grid");
         if (!grid) { return; }
         grid.innerHTML = "";
         if (!dash || !dash.buttons || dash.buttons.length === 0) {
+          grid.style.height = "60px";
           setText("deck-status", "Bu dashboard üzerinde buton yok.", "subtitle");
           return;
         }
@@ -1229,17 +1728,47 @@
           var b = dash.buttons[i];
           var el = document.createElement("button");
           el.type = "button";
-          var sizeClass = "deck-btn-" + b.width_cells + "x" + b.height_cells;
-          el.className = "deck-btn " + sizeClass;
+          var isDisplay = !!(b.action && b.action.behavior_type === "display");
+          var isLocked = (assignedRole !== "controller") && !isDisplay;
+          var cls = "deck-btn";
+          if (isDisplay) { cls += " deck-btn-display"; }
+          if (isLocked) { cls += " deck-btn-locked"; }
+          if (b.action && b.action.behavior_type === "toggle" && toggleStates[b.id]) {
+            cls += " deck-btn-toggle-on";
+          }
+          el.className = cls;
           if (b.background_color) { el.style.backgroundColor = b.background_color; }
           if (b.text_color) { el.style.color = b.text_color; }
-          el.textContent = b.title;
+
+          if (b.show_icon && b.icon_value) {
+            var iconSpan = document.createElement("span");
+            iconSpan.className = "deck-btn-icon";
+            iconSpan.textContent = b.icon_value;
+            el.appendChild(iconSpan);
+          }
+          if (b.show_text !== false) {
+            var titleSpan = document.createElement("span");
+            titleSpan.className = "deck-btn-title";
+            titleSpan.textContent = b.title;
+            el.appendChild(titleSpan);
+          }
           el.setAttribute("data-btn-id", b.id);
-          el.onclick = function () {
-            executeDeckButton(this.getAttribute("data-btn-id"));
-          };
+
+          if (!isDisplay && !isLocked) {
+            bindTouchFeedback(el);
+            el.onclick = function () {
+              executeDeckButton(this.getAttribute("data-btn-id"));
+            };
+          } else {
+            el.onclick = function () {
+              if (assignedRole !== "controller") {
+                setText("deck-status", "Viewer rolü yalnızca görüntüleyebilir.", "status-warn");
+              }
+            };
+          }
           grid.appendChild(el);
         }
+        layoutDeckGrid();
       }
 
       function executeDeckButton(buttonId) {
@@ -1250,6 +1779,8 @@
           setText("deck-status", "Viewer rolü yalnızca görüntüleyebilir.", "status-warn");
           return;
         }
+        lastExecutedButtonId = buttonId;
+        flashButtonState(buttonId, "sending");
         var reqId = "req_" + generateRandomHex(8);
         var dashId = activeDashboard.dashboard.id;
 
@@ -1277,18 +1808,33 @@
               showDeckPendingBar(parsed.data.execution_id);
             } else {
               setText("deck-status", "Başarılı", "status-ok");
+              flashButtonState(buttonId, "success");
+              var resObj = null;
+              if (parsed.data.result_json) {
+                try { resObj = JSON.parse(parsed.data.result_json); } catch (e2) { resObj = null; }
+              }
+              updateToggleIndicator(buttonId, resObj);
             }
           } else {
             var msg = (parsed && parsed.error && parsed.error.message) ? parsed.error.message : ("HTTP " + xhr.status);
             setText("deck-status", "Hata: " + msg, "status-err");
+            flashButtonState(buttonId, "error");
           }
         };
-        xhr.onerror = function () { setText("deck-status", "Ağ hatası", "status-err"); };
+        xhr.onerror = function () {
+          setText("deck-status", "Ağ hatası", "status-err");
+          flashButtonState(buttonId, "error");
+        };
         xhr.send(JSON.stringify({ request_id: reqId }));
       }
 
       function loadMobileDeckViaRest() {
         if (!deviceToken) { return; }
+        loadDashboardsList();
+        if (selectedDashboardId) {
+          loadDashboardById(selectedDashboardId);
+          return;
+        }
         getJsonWithBearer("/api/v1/dashboards/active", function (st, body) {
           if (st === 200 && body && body.success && body.data) {
             renderMobileDeck(body.data);
@@ -1303,6 +1849,44 @@
 
       function init() {
         initHistoryUi();
+        var tabsBar = byId("main-tabs");
+        if (tabsBar) {
+          var tBtns = tabsBar.getElementsByTagName("button");
+          for (var t = 0; t < tBtns.length; t++) {
+            tBtns[t].onclick = function () {
+              switchTab(this.getAttribute("data-tab"));
+            };
+          }
+        }
+        var deckSel = byId("deck-select");
+        if (deckSel) {
+          deckSel.onchange = function () {
+            selectDashboardById(this.value);
+          };
+        }
+        bindClick("btn-top-refresh", function () {
+          if (activeTab === "deck") {
+            loadMobileDeckViaRest();
+          } else if (activeTab === "monitoring") {
+            if (ws && ws.readyState === 1) {
+              ws.send(JSON.stringify({
+                type: "monitoring.subscribe",
+                categories: ["cpu", "memory", "disk", "network", "gpu", "processes"]
+              }));
+            }
+          } else if (activeTab === "history") {
+            refreshHistoryCharts();
+          }
+        });
+        bindClick("btn-toggle-diag", function () {
+          var panel = byId("diag-panel");
+          if (panel) {
+            panel.className = (panel.className === "hidden") ? "" : "hidden";
+          }
+        });
+        window.addEventListener("resize", layoutDeckGrid);
+        window.addEventListener("orientationchange", layoutDeckGrid);
+
         bindClick("btn-deck-cancel", function () {
           if (!pendingExecutionId || !ws || ws.readyState !== 1) {
             return;
