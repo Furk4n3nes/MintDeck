@@ -1056,14 +1056,132 @@
     }, 3000);
 
     var dashSelect = document.getElementById("dash-select");
-    var btnsContainer = document.getElementById("dash-buttons-list");
+    var gridCanvas = document.getElementById("dash-grid-canvas");
+    var gridDimsEl = document.getElementById("dash-grid-dims");
+    var gridWarnEl = document.getElementById("dash-grid-warning");
     var form = document.getElementById("dash-btn-form");
     var activeDashId = null;
     var currentLayoutButtons = [];
+    var selectedBtnId = null;
+    var draggedBtnId = null;
+    var gridCols = 6;
+    var gridRows = 4;
 
-    function resetButtonForm() {
+    var ACTION_PRESETS = {
+      audio: [
+        { label: "Ses Aç (volume_up)", title: "Ses Aç", icon: "🔊", behavior: "single", confirm: false, config: { operation: "volume_up", step_percent: 5 } },
+        { label: "Ses Kıs (volume_down)", title: "Ses Kıs", icon: "🔉", behavior: "single", confirm: false, config: { operation: "volume_down", step_percent: 5 } },
+        { label: "Sessiz (mute_toggle)", title: "Sessiz", icon: "🔇", behavior: "toggle", confirm: false, config: { operation: "mute_toggle" } },
+        { label: "Oynat/Duraklat (play_pause)", title: "Oynat/Duraklat", icon: "⏯", behavior: "single", confirm: false, config: { operation: "play_pause" } },
+        { label: "Sonraki (next)", title: "Sonraki", icon: "⏭", behavior: "single", confirm: false, config: { operation: "next" } },
+        { label: "Önceki (previous)", title: "Önceki", icon: "⏮", behavior: "single", confirm: false, config: { operation: "previous" } }
+      ],
+      system: [
+        { label: "Ekran Kilitle (lock_screen)", title: "Ekran Kilitle", icon: "🔒", behavior: "single", confirm: true, config: { operation: "lock_screen" } },
+        { label: "Uyku (suspend)", title: "Uyku", icon: "🌙", behavior: "single", confirm: true, config: { operation: "suspend" } },
+        { label: "Kapat (shutdown)", title: "Sistemi Kapat", icon: "⏻", behavior: "single", confirm: true, config: { operation: "shutdown" } }
+      ],
+      web: [
+        { label: "URL Aç (open_url)", title: "Web Aç", icon: "🌐", behavior: "single", confirm: false, config: { mode: "open_url", url: "https://example.com" } }
+      ],
+      command: [
+        { label: "Örnek Komut (echo)", title: "Komut", icon: "⌘", behavior: "single", confirm: false, config: { executable: "echo", args: ["MintDeck"] } }
+      ],
+      macro: [
+        { label: "Örnek Makro (hotkey)", title: "Makro", icon: "⌨", behavior: "single", confirm: false, config: { steps: [{ keys: ["ctrl", "c"], delay_ms: 50 }] } }
+      ],
+      monitor: [
+        { label: "Bilgi Kartı (display)", title: "CPU", icon: "📊", behavior: "display", confirm: false, config: { metric: "cpu.usage" } }
+      ]
+    };
+
+    function showGridWarning(msg) {
+      if (!gridWarnEl) { return; }
+      if (!msg) {
+        gridWarnEl.textContent = "";
+        gridWarnEl.classList.add("hidden");
+      } else {
+        gridWarnEl.textContent = msg;
+        gridWarnEl.classList.remove("hidden");
+      }
+    }
+
+    function parseSizeValue(val) {
+      var parts = (val || "1x1").split("x");
+      return {
+        w: parseInt(parts[0], 10) || 1,
+        h: parseInt(parts[1], 10) || 1
+      };
+    }
+
+    function hasGridConflict(x, y, w, h, ignoreBtnId) {
+      if (x < 0 || y < 0 || x + w > gridCols || y + h > gridRows) {
+        return { valid: false, reason: "Hedef alan (" + x + "," + y + ") " + w + "x" + h + " ızgara sınırları dışında (" + gridCols + "×" + gridRows + ")." };
+      }
+      for (var i = 0; i < currentLayoutButtons.length; i++) {
+        var b = currentLayoutButtons[i];
+        if (ignoreBtnId && b.id === ignoreBtnId) { continue; }
+        var bx = b.grid_x || 0;
+        var by = b.grid_y || 0;
+        var bw = b.width_cells || 1;
+        var bh = b.height_cells || 1;
+        var overlapX = (x < bx + bw) && (x + w > bx);
+        var overlapY = (y < by + bh) && (y + h > by);
+        if (overlapX && overlapY) {
+          return { valid: false, reason: "Konum '" + b.title + "' (" + bx + "," + by + ") butonuyla çakışıyor." };
+        }
+      }
+      return { valid: true, reason: null };
+    }
+
+    function populatePresetOptions(actionType) {
+      var presetSel = document.getElementById("btn-edit-preset");
+      if (!presetSel) { return; }
+      var items = ACTION_PRESETS[actionType] || [];
+      presetSel.innerHTML = "";
+      for (var i = 0; i < items.length; i++) {
+        var opt = document.createElement("option");
+        opt.value = String(i);
+        opt.textContent = items[i].label;
+        presetSel.appendChild(opt);
+      }
+    }
+
+    function applySelectedPreset() {
+      var actType = document.getElementById("btn-edit-action-type").value;
+      var presetSel = document.getElementById("btn-edit-preset");
+      var items = ACTION_PRESETS[actType] || [];
+      var idx = parseInt(presetSel ? presetSel.value : "0", 10) || 0;
+      var preset = items[idx];
+      if (!preset) { return; }
+      var titleEl = document.getElementById("btn-edit-title");
+      var iconEl = document.getElementById("btn-edit-icon");
+      var behEl = document.getElementById("btn-edit-behavior");
+      var cfgEl = document.getElementById("btn-edit-config");
+      var confEl = document.getElementById("btn-edit-confirm");
+      if (titleEl && !titleEl.value.trim()) { titleEl.value = preset.title; }
+      if (iconEl) { iconEl.value = preset.icon || ""; }
+      if (behEl) { behEl.value = preset.behavior || "single"; }
+      if (cfgEl) { cfgEl.value = JSON.stringify(preset.config, null, 2); }
+      if (confEl) { confEl.checked = !!preset.confirm; }
+    }
+
+    function validateInspectorPlacement() {
+      var sz = parseSizeValue(document.getElementById("btn-edit-size").value);
+      var gx = parseInt(document.getElementById("btn-edit-x").value, 10) || 0;
+      var gy = parseInt(document.getElementById("btn-edit-y").value, 10) || 0;
+      var editId = document.getElementById("btn-edit-id").value || null;
+      var check = hasGridConflict(gx, gy, sz.w, sz.h, editId);
+      showGridWarning(check.valid ? null : check.reason);
+      return check;
+    }
+
+    function resetButtonForm(optX, optY) {
+      selectedBtnId = null;
+      var titleHdr = document.getElementById("btn-inspector-title");
       var idEl = document.getElementById("btn-edit-id");
       var titleEl = document.getElementById("btn-edit-title");
+      var iconEl = document.getElementById("btn-edit-icon");
       var sizeEl = document.getElementById("btn-edit-size");
       var xEl = document.getElementById("btn-edit-x");
       var yEl = document.getElementById("btn-edit-y");
@@ -1073,82 +1191,245 @@
       var behEl = document.getElementById("btn-edit-behavior");
       var cfgEl = document.getElementById("btn-edit-config");
       var confEl = document.getElementById("btn-edit-confirm");
+      var delBtn = document.getElementById("btn-edit-delete");
 
+      if (titleHdr) { titleHdr.textContent = "New Button"; }
       if (idEl) { idEl.value = ""; }
       if (titleEl) { titleEl.value = ""; }
+      if (iconEl) { iconEl.value = ""; }
       if (sizeEl) { sizeEl.value = "1x1"; }
-      if (xEl) { xEl.value = "0"; }
-      if (yEl) { yEl.value = "0"; }
+      if (xEl) { xEl.value = String(typeof optX === "number" ? optX : 0); }
+      if (yEl) { yEl.value = String(typeof optY === "number" ? optY : 0); }
       if (bgEl) { bgEl.value = "#1f6feb"; }
       if (fgEl) { fgEl.value = "#ffffff"; }
       if (actEl) { actEl.value = "audio"; }
       if (behEl) { behEl.value = "single"; }
       if (cfgEl) { cfgEl.value = '{"operation":"mute_toggle"}'; }
       if (confEl) { confEl.checked = false; }
+      if (delBtn) { delBtn.classList.add("hidden"); }
+      populatePresetOptions("audio");
+      showGridWarning(null);
+      updateSelectedButtonHighlight();
     }
 
     function loadButtonIntoForm(b) {
+      selectedBtnId = b.id || null;
+      var titleHdr = document.getElementById("btn-inspector-title");
+      var delBtn = document.getElementById("btn-edit-delete");
+      if (titleHdr) { titleHdr.textContent = "Edit Button: " + (b.title || ""); }
       document.getElementById("btn-edit-id").value = b.id || "";
       document.getElementById("btn-edit-title").value = b.title || "";
+      document.getElementById("btn-edit-icon").value = b.icon_value || "";
       document.getElementById("btn-edit-size").value = b.width_cells + "x" + b.height_cells;
       document.getElementById("btn-edit-x").value = String(b.grid_x || 0);
       document.getElementById("btn-edit-y").value = String(b.grid_y || 0);
       document.getElementById("btn-edit-bg").value = b.background_color || "#1f6feb";
       document.getElementById("btn-edit-fg").value = b.text_color || "#ffffff";
+      var actType = (b.action && b.action.action_type) ? b.action.action_type : "audio";
+      document.getElementById("btn-edit-action-type").value = actType;
+      populatePresetOptions(actType);
       if (b.action) {
-        document.getElementById("btn-edit-action-type").value = b.action.action_type || "audio";
         document.getElementById("btn-edit-behavior").value = b.action.behavior_type || "single";
         document.getElementById("btn-edit-config").value = b.action.configuration_json || "{}";
         document.getElementById("btn-edit-confirm").checked = !!b.action.requires_confirmation;
       }
+      if (delBtn) { delBtn.classList.remove("hidden"); }
+      showGridWarning(null);
+      updateSelectedButtonHighlight();
+    }
+
+    function updateSelectedButtonHighlight() {
+      if (!gridCanvas) { return; }
+      var els = gridCanvas.querySelectorAll(".designer-btn");
+      for (var i = 0; i < els.length; i++) {
+        if (els[i].getAttribute("data-btn-id") === selectedBtnId) {
+          els[i].classList.add("selected");
+        } else {
+          els[i].classList.remove("selected");
+        }
+      }
+    }
+
+    function clearDropHighlights() {
+      if (!gridCanvas) { return; }
+      var cells = gridCanvas.querySelectorAll(".designer-cell");
+      for (var i = 0; i < cells.length; i++) {
+        cells[i].classList.remove("drop-valid");
+        cells[i].classList.remove("drop-invalid");
+      }
+    }
+
+    function highlightDropTarget(tx, ty, w, h, isValid) {
+      clearDropHighlights();
+      if (!gridCanvas) { return; }
+      var cls = isValid ? "drop-valid" : "drop-invalid";
+      for (var r = ty; r < ty + h; r++) {
+        for (var c = tx; c < tx + w; c++) {
+          var cell = gridCanvas.querySelector('.designer-cell[data-gx="' + c + '"][data-gy="' + r + '"]');
+          if (cell) {
+            cell.classList.add(cls);
+          }
+        }
+      }
+    }
+
+    function findButtonById(bid) {
+      for (var i = 0; i < currentLayoutButtons.length; i++) {
+        if (currentLayoutButtons[i].id === bid) { return currentLayoutButtons[i]; }
+      }
+      return null;
+    }
+
+    async function moveButtonToCoords(b, newX, newY) {
+      if (!activeDashId || !b) { return; }
+      var payload = {
+        id: b.id,
+        title: b.title,
+        icon_type: b.icon_type || "builtin",
+        icon_value: b.icon_value || null,
+        background_color: b.background_color || "#1f6feb",
+        text_color: b.text_color || "#ffffff",
+        width_cells: b.width_cells || 1,
+        height_cells: b.height_cells || 1,
+        grid_x: newX,
+        grid_y: newY,
+        show_icon: b.show_icon !== false,
+        show_text: b.show_text !== false,
+        text_size: b.text_size || null,
+        text_position: b.text_position || null,
+        border_config: b.border_config || null,
+        sort_order: b.sort_order || 0,
+        action_type: b.action ? b.action.action_type : "audio",
+        behavior_type: b.action ? b.action.behavior_type : "single",
+        configuration_json: b.action ? b.action.configuration_json : "{}",
+        requires_confirmation: b.action ? !!b.action.requires_confirmation : false,
+        enabled: b.action ? b.action.enabled !== false : true
+      };
+      try {
+        await invoke("save_dashboard_button", {
+          dashboardId: activeDashId,
+          deviceId: null,
+          button: payload
+        });
+        selectedBtnId = b.id;
+        await loadDashboardLayout(activeDashId);
+        var updated = findButtonById(b.id);
+        if (updated) { loadButtonIntoForm(updated); }
+        showInfo("Button moved to (" + newX + ", " + newY + ").");
+      } catch (err) {
+        showError("Failed to move button (" + formatError(err) + ").");
+      }
     }
 
     async function loadDashboardLayout(dashId) {
-      if (!dashId || !btnsContainer) { return; }
+      if (!dashId || !gridCanvas) { return; }
       var layout = await invoke("get_dashboard_layout", { dashboardId: dashId, deviceId: null });
       currentLayoutButtons = (layout && layout.buttons) ? layout.buttons : [];
-      if (currentLayoutButtons.length === 0) {
-        btnsContainer.innerHTML = '<p class="hint-text">No buttons on this dashboard yet.</p>';
-        return;
+
+      gridCols = 6;
+      gridRows = 4;
+      for (var m = 0; m < currentLayoutButtons.length; m++) {
+        var bm = currentLayoutButtons[m];
+        var right = (bm.grid_x || 0) + (bm.width_cells || 1);
+        var bottom = (bm.grid_y || 0) + (bm.height_cells || 1);
+        if (right > gridCols) { gridCols = right; }
+        if (bottom > gridRows) { gridRows = bottom; }
       }
+
+      gridCanvas.style.setProperty("--grid-cols", String(gridCols));
+      if (gridDimsEl) {
+        gridDimsEl.textContent = "Grid: " + gridCols + " × " + gridRows;
+      }
+
       var html = [];
+      for (var r = 0; r < gridRows; r++) {
+        for (var c = 0; c < gridCols; c++) {
+          html.push(
+            '<div class="designer-cell" data-gx="' + c + '" data-gy="' + r + '" ' +
+            'style="grid-column:' + (c + 1) + ';grid-row:' + (r + 1) + ';">' +
+            c + ',' + r + '</div>'
+          );
+        }
+      }
+
       for (var i = 0; i < currentLayoutButtons.length; i++) {
         var b = currentLayoutButtons[i];
+        var gx = (b.grid_x || 0) + 1;
+        var gy = (b.grid_y || 0) + 1;
+        var w = b.width_cells || 1;
+        var h = b.height_cells || 1;
         var atype = b.action ? b.action.action_type : "none";
+        var bg = b.background_color || "#1f6feb";
+        var fg = b.text_color || "#ffffff";
+        var selCls = (b.id === selectedBtnId) ? " selected" : "";
         html.push(
-          '<div class="deck-preview-card" style="border-left: 4px solid ' + escapeHtml(b.background_color || "#1f6feb") + ';">' +
-            '<strong>' + escapeHtml(b.title) + '</strong>' +
-            '<span class="hint-text">' + b.width_cells + 'x' + b.height_cells + ' @ (' + b.grid_x + ',' + b.grid_y + ') | ' + escapeHtml(atype) + '</span>' +
-            '<div class="list-item-actions">' +
-              '<button type="button" class="btn btn-secondary btn-edit-deck-btn" data-idx="' + i + '">Edit</button>' +
-              '<button type="button" class="btn btn-danger btn-del-deck-btn" data-btn-id="' + escapeHtml(b.id) + '">Delete</button>' +
-            '</div>' +
+          '<div class="designer-btn' + selCls + '" draggable="true" data-idx="' + i + '" data-btn-id="' + escapeHtml(b.id) + '" ' +
+          'style="grid-column:' + gx + ' / span ' + w + ';grid-row:' + gy + ' / span ' + h + ';background-color:' + escapeHtml(bg) + ';color:' + escapeHtml(fg) + ';">' +
+            (b.icon_value ? ('<span class="designer-btn-icon">' + escapeHtml(b.icon_value) + '</span>') : '') +
+            '<span class="designer-btn-title">' + escapeHtml(b.title) + '</span>' +
+            '<span class="designer-btn-meta">' + w + 'x' + h + ' · ' + escapeHtml(atype) + '</span>' +
           '</div>'
         );
       }
-      btnsContainer.innerHTML = html.join("");
 
-      var editBtns = btnsContainer.querySelectorAll(".btn-edit-deck-btn");
-      for (var e = 0; e < editBtns.length; e++) {
-        editBtns[e].addEventListener("click", function () {
+      gridCanvas.innerHTML = html.join("");
+
+      var cells = gridCanvas.querySelectorAll(".designer-cell");
+      for (var ci = 0; ci < cells.length; ci++) {
+        cells[ci].addEventListener("click", function () {
+          var cx = parseInt(this.getAttribute("data-gx"), 10) || 0;
+          var cy = parseInt(this.getAttribute("data-gy"), 10) || 0;
+          resetButtonForm(cx, cy);
+        });
+        cells[ci].addEventListener("dragover", function (ev) {
+          ev.preventDefault();
+          var b = findButtonById(draggedBtnId);
+          if (!b) { return; }
+          var cx = parseInt(this.getAttribute("data-gx"), 10) || 0;
+          var cy = parseInt(this.getAttribute("data-gy"), 10) || 0;
+          var check = hasGridConflict(cx, cy, b.width_cells || 1, b.height_cells || 1, b.id);
+          highlightDropTarget(cx, cy, b.width_cells || 1, b.height_cells || 1, check.valid);
+          showGridWarning(check.valid ? null : check.reason);
+        });
+        cells[ci].addEventListener("drop", function (ev) {
+          ev.preventDefault();
+          var b = findButtonById(draggedBtnId);
+          clearDropHighlights();
+          if (!b) { return; }
+          var cx = parseInt(this.getAttribute("data-gx"), 10) || 0;
+          var cy = parseInt(this.getAttribute("data-gy"), 10) || 0;
+          var check = hasGridConflict(cx, cy, b.width_cells || 1, b.height_cells || 1, b.id);
+          if (!check.valid) {
+            showGridWarning(check.reason);
+            return;
+          }
+          showGridWarning(null);
+          if (cx !== (b.grid_x || 0) || cy !== (b.grid_y || 0)) {
+            moveButtonToCoords(b, cx, cy);
+          }
+        });
+      }
+
+      var btnEls = gridCanvas.querySelectorAll(".designer-btn");
+      for (var bi = 0; bi < btnEls.length; bi++) {
+        btnEls[bi].addEventListener("click", function () {
           var idx = parseInt(this.getAttribute("data-idx"), 10);
           if (currentLayoutButtons[idx]) {
             loadButtonIntoForm(currentLayoutButtons[idx]);
           }
         });
-      }
-
-      var delBtns = btnsContainer.querySelectorAll(".btn-del-deck-btn");
-      for (var d = 0; d < delBtns.length; d++) {
-        delBtns[d].addEventListener("click", async function () {
-          var bid = this.getAttribute("data-btn-id");
-          try {
-            await invoke("delete_dashboard_button", { buttonId: bid });
-            await loadDashboardLayout(activeDashId);
-            showInfo("Button deleted.");
-          } catch (err) {
-            showError("Failed to delete button (" + formatError(err) + ").");
+        btnEls[bi].addEventListener("dragstart", function (ev) {
+          draggedBtnId = this.getAttribute("data-btn-id");
+          this.classList.add("dragging");
+          if (ev.dataTransfer) {
+            ev.dataTransfer.effectAllowed = "move";
+            ev.dataTransfer.setData("text/plain", draggedBtnId);
           }
+        });
+        btnEls[bi].addEventListener("dragend", function () {
+          draggedBtnId = null;
+          this.classList.remove("dragging");
+          clearDropHighlights();
         });
       }
     }
@@ -1251,26 +1532,73 @@
 
     var btnFormReset = document.getElementById("btn-edit-reset");
     if (btnFormReset) {
-      btnFormReset.addEventListener("click", resetButtonForm);
+      btnFormReset.addEventListener("click", function () { resetButtonForm(); });
+    }
+
+    var btnFormDelete = document.getElementById("btn-edit-delete");
+    if (btnFormDelete) {
+      btnFormDelete.addEventListener("click", async function () {
+        var bid = document.getElementById("btn-edit-id").value;
+        if (!bid) { return; }
+        try {
+          await invoke("delete_dashboard_button", { buttonId: bid });
+          resetButtonForm();
+          await loadDashboardLayout(activeDashId);
+          showInfo("Button deleted.");
+        } catch (err) {
+          showError("Failed to delete button (" + formatError(err) + ").");
+        }
+      });
+    }
+
+    var actTypeEl = document.getElementById("btn-edit-action-type");
+    if (actTypeEl) {
+      actTypeEl.addEventListener("change", function () {
+        populatePresetOptions(this.value);
+      });
+    }
+
+    var applyPresetBtn = document.getElementById("btn-apply-preset");
+    if (applyPresetBtn) {
+      applyPresetBtn.addEventListener("click", applySelectedPreset);
+    }
+
+    var placementInputs = ["btn-edit-size", "btn-edit-x", "btn-edit-y"];
+    for (var pi = 0; pi < placementInputs.length; pi++) {
+      var pEl = document.getElementById(placementInputs[pi]);
+      if (pEl) {
+        pEl.addEventListener("change", validateInspectorPlacement);
+      }
     }
 
     if (form) {
       form.addEventListener("submit", async function (ev) {
         ev.preventDefault();
         if (!activeDashId) { return; }
-        var sizeParts = (document.getElementById("btn-edit-size").value || "1x1").split("x");
-        var w = parseInt(sizeParts[0], 10) || 1;
-        var h = parseInt(sizeParts[1], 10) || 1;
+        var placement = validateInspectorPlacement();
+        if (!placement.valid) {
+          showError(placement.reason);
+          return;
+        }
+        var cfgText = document.getElementById("btn-edit-config").value || "{}";
+        try {
+          JSON.parse(cfgText);
+        } catch (jsonErr) {
+          showError("Configuration JSON is invalid: " + jsonErr.message);
+          return;
+        }
+        var sz = parseSizeValue(document.getElementById("btn-edit-size").value);
         var editId = document.getElementById("btn-edit-id").value || null;
+        var iconVal = (document.getElementById("btn-edit-icon").value || "").trim() || null;
         var payload = {
           id: editId,
           title: document.getElementById("btn-edit-title").value,
           icon_type: "builtin",
-          icon_value: null,
+          icon_value: iconVal,
           background_color: document.getElementById("btn-edit-bg").value || null,
           text_color: document.getElementById("btn-edit-fg").value || null,
-          width_cells: w,
-          height_cells: h,
+          width_cells: sz.w,
+          height_cells: sz.h,
           grid_x: parseInt(document.getElementById("btn-edit-x").value, 10) || 0,
           grid_y: parseInt(document.getElementById("btn-edit-y").value, 10) || 0,
           show_icon: true,
@@ -1281,7 +1609,7 @@
           sort_order: currentLayoutButtons.length,
           action_type: document.getElementById("btn-edit-action-type").value,
           behavior_type: document.getElementById("btn-edit-behavior").value,
-          configuration_json: document.getElementById("btn-edit-config").value,
+          configuration_json: cfgText,
           requires_confirmation: document.getElementById("btn-edit-confirm").checked,
           enabled: true
         };
@@ -1300,6 +1628,7 @@
       });
     }
 
+    populatePresetOptions("audio");
     refreshDashboardsList();
   }
 
