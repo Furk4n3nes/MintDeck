@@ -605,6 +605,31 @@ body.theme-light .designer-inspector-pane {
   display: none !important;
 }
 
+#section-dashboards select {
+  background-color: #161b22;
+  color: #e6edf3;
+  border: 1px solid #3a4452;
+  min-width: 0;
+  color-scheme: dark;
+}
+
+#section-dashboards select:focus,
+#section-dashboards select:hover {
+  background-color: #21262d;
+}
+
+#section-dashboards select option {
+  background-color: #161b22;
+  color: #e6edf3;
+}
+
+body.theme-light #section-dashboards select,
+body.theme-light #section-dashboards select option {
+  background-color: #ffffff;
+  color: #1c2229;
+  color-scheme: light;
+}
+
 .editor-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

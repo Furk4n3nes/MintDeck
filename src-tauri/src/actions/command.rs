@@ -21,6 +21,8 @@ pub const ALLOWED_COMMAND_PROGRAMS: &[&str] = &[
     "wpctl",
     "playerctl",
     "xdg-open",
+    "google-chrome",
+    "google-chrome-stable",
     "xdg-screensaver",
     "gnome-screenshot",
     "systemctl",
@@ -38,11 +40,14 @@ const FORBIDDEN_PROGRAMS: &[&str] = &[
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct CommandActionConfig {
+    #[serde(alias = "executable")]
     pub program: String,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
     pub dangerous: Option<bool>,
+    #[serde(default)]
+    pub detached: Option<bool>,
 }
 
 impl CommandActionConfig {
@@ -106,12 +111,16 @@ impl CommandActionConfig {
 
     pub fn execute(&self, backend: &dyn ActionExecutorBackend) -> AppResult<CommandOutput> {
         self.validate()?;
-        backend.run_command(
-            self.program.trim(),
-            &self.args,
-            DEFAULT_ACTION_TIMEOUT,
-            MAX_ACTION_OUTPUT_BYTES,
-        )
+        if self.detached == Some(true) {
+            backend.spawn_detached(self.program.trim(), &self.args)
+        } else {
+            backend.run_command(
+                self.program.trim(),
+                &self.args,
+                DEFAULT_ACTION_TIMEOUT,
+                MAX_ACTION_OUTPUT_BYTES,
+            )
+        }
     }
 }
 

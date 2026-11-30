@@ -12,6 +12,7 @@ use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct WebActionConfig {
+    #[serde(alias = "operation")]
     pub mode: String, // "open_url" | "http_request"
     pub url: String,
     #[serde(default)]
@@ -51,12 +52,7 @@ impl WebActionConfig {
         self.validate()?;
         let url = self.url.trim().to_string();
         match self.mode.as_str() {
-            "open_url" => backend.run_command(
-                "xdg-open",
-                &[url],
-                DEFAULT_ACTION_TIMEOUT,
-                MAX_ACTION_OUTPUT_BYTES,
-            ),
+            "open_url" => backend.spawn_detached("xdg-open", &[url]),
             "http_request" => {
                 let method = self
                     .method

@@ -1118,7 +1118,8 @@
         { label: "URL Aç (open_url)", title: "Web Aç", icon: "🌐", behavior: "single", confirm: false, config: { mode: "open_url", url: "https://example.com" } }
       ],
       command: [
-        { label: "Örnek Komut (echo)", title: "Komut", icon: "⌘", behavior: "single", confirm: false, config: { executable: "echo", args: ["MintDeck"] } }
+        { label: "Örnek Komut (echo)", title: "Komut", icon: "⌘", behavior: "single", confirm: false, config: { program: "echo", args: ["MintDeck"] } },
+        { label: "Google Chrome Aç (detached)", title: "Chrome", icon: "🌐", behavior: "single", confirm: false, config: { program: "google-chrome", args: ["https://example.com"], detached: true } }
       ],
       macro: [
         { label: "Örnek Makro (hotkey)", title: "Makro", icon: "⌨", behavior: "single", confirm: false, config: { steps: [{ keys: ["ctrl", "c"], delay_ms: 50 }] } }

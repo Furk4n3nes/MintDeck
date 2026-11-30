@@ -38,6 +38,17 @@ pub trait ActionExecutorBackend: Send + Sync {
         max_output_bytes: usize,
     ) -> AppResult<CommandOutput>;
 
+    /// Spawns a GUI/browser process detached from stdio pipes so it does not
+    /// block waiting for child stdout/stderr EOF.
+    fn spawn_detached(&self, program: &str, args: &[String]) -> AppResult<CommandOutput> {
+        self.run_command(
+            program,
+            args,
+            DEFAULT_ACTION_TIMEOUT,
+            MAX_ACTION_OUTPUT_BYTES,
+        )
+    }
+
     fn detect_session_type(&self) -> SessionType;
 
     fn http_request(
@@ -120,6 +131,22 @@ impl ActionExecutorBackend for SystemActionExecutor {
             stdout: String::from_utf8_lossy(&stdout_buf).into_owned(),
             stderr: String::from_utf8_lossy(&stderr_buf).into_owned(),
             truncated,
+        })
+    }
+
+    fn spawn_detached(&self, program: &str, args: &[String]) -> AppResult<CommandOutput> {
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| AppError::Runtime(format!("failed to spawn '{program}': {err}")))?;
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: format!("spawned '{program}' detached"),
+            stderr: String::new(),
+            truncated: false,
         })
     }
 

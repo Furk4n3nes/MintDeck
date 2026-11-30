@@ -795,6 +795,7 @@ mod tests {
             program: "sh".to_string(),
             args: vec!["-c".to_string(), "echo hi".to_string()],
             dangerous: None,
+            detached: None,
         }
         .validate()
         .is_err());
@@ -803,6 +804,7 @@ mod tests {
             program: "sudo".to_string(),
             args: vec!["systemctl".to_string()],
             dangerous: None,
+            detached: None,
         }
         .validate()
         .is_err());
@@ -811,6 +813,7 @@ mod tests {
             program: "rm".to_string(),
             args: vec!["-rf".to_string()],
             dangerous: None,
+            detached: None,
         }
         .validate()
         .is_err());
@@ -819,9 +822,19 @@ mod tests {
             program: "echo".to_string(),
             args: vec!["hi; rm -rf /".to_string()],
             dangerous: None,
+            detached: None,
         }
         .validate()
         .is_err());
+
+        assert!(CommandActionConfig {
+            program: "google-chrome".to_string(),
+            args: vec!["https://example.com".to_string()],
+            dangerous: None,
+            detached: Some(true),
+        }
+        .validate()
+        .is_ok());
     }
 
     #[test]
