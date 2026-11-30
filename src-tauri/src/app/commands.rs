@@ -13,7 +13,8 @@ use crate::app::{AppInfo, AppState, ConnectionQrInfo, FoundationHealth, Frontend
 use crate::database::repositories::dashboards_repository::{
     clone_dashboard as repo_clone_dashboard, create_dashboard as repo_create_dashboard,
     delete_button as repo_delete_button, delete_dashboard as repo_delete_dashboard,
-    ensure_default_dashboard, ensure_device_profile, find_action_by_id,
+    delete_device_profile as repo_delete_device_profile, ensure_default_dashboard,
+    ensure_device_profile_with_clone_map, find_action_by_id,
     list_dashboards as repo_list_dashboards, rename_dashboard as repo_rename_dashboard,
     resolve_dashboard_by_id_for_device, upsert_button_with_action, DashboardButtonView,
     DashboardSummary, ResolvedDashboard, SaveButtonInput,
@@ -329,10 +330,13 @@ pub fn create_dashboard(
     is_default: bool,
 ) -> Result<DashboardSummary, IpcError> {
     let db = state.database_arc();
-    db.with_connection(|c| {
-        repo_create_dashboard(c, &name, description.as_deref(), is_default, now_unix_ms())
-    })
-    .map_err(|e| IpcError::from(&e))
+    let res = db
+        .with_connection(|c| {
+            repo_create_dashboard(c, &name, description.as_deref(), is_default, now_unix_ms())
+        })
+        .map_err(|e| IpcError::from(&e))?;
+    state.server().broadcast_dashboard_updated(None);
+    Ok(res)
 }
 
 /// Renames an existing dashboard (local Admin only).
@@ -343,8 +347,13 @@ pub fn rename_dashboard(
     new_name: String,
 ) -> Result<bool, IpcError> {
     let db = state.database_arc();
-    db.with_connection(|c| repo_rename_dashboard(c, &dashboard_id, &new_name, now_unix_ms()))
-        .map_err(|e| IpcError::from(&e))
+    let res = db
+        .with_connection(|c| repo_rename_dashboard(c, &dashboard_id, &new_name, now_unix_ms()))
+        .map_err(|e| IpcError::from(&e))?;
+    state
+        .server()
+        .broadcast_dashboard_updated(Some(dashboard_id));
+    Ok(res)
 }
 
 /// Clones a dashboard and all its profiles, buttons, and action configs (local Admin only).
@@ -355,8 +364,13 @@ pub fn clone_dashboard(
     new_name: String,
 ) -> Result<DashboardSummary, IpcError> {
     let db = state.database_arc();
-    db.with_connection(|c| repo_clone_dashboard(c, &source_dashboard_id, &new_name, now_unix_ms()))
-        .map_err(|e| IpcError::from(&e))
+    let res = db
+        .with_connection(|c| {
+            repo_clone_dashboard(c, &source_dashboard_id, &new_name, now_unix_ms())
+        })
+        .map_err(|e| IpcError::from(&e))?;
+    state.server().broadcast_dashboard_updated(None);
+    Ok(res)
 }
 
 /// Soft-deletes a dashboard (local Admin only).
@@ -366,8 +380,11 @@ pub fn delete_dashboard(
     dashboard_id: String,
 ) -> Result<bool, IpcError> {
     let db = state.database_arc();
-    db.with_connection(|c| repo_delete_dashboard(c, &dashboard_id, now_unix_ms()))
-        .map_err(|e| IpcError::from(&e))
+    let res = db
+        .with_connection(|c| repo_delete_dashboard(c, &dashboard_id, now_unix_ms()))
+        .map_err(|e| IpcError::from(&e))?;
+    state.server().broadcast_dashboard_updated(None);
+    Ok(res)
 }
 
 /// Resolves a dashboard layout for editing (shared or device-specific override).
@@ -391,21 +408,33 @@ pub fn save_dashboard_button(
     state: State<'_, AppState>,
     dashboard_id: String,
     device_id: Option<String>,
-    button: SaveButtonInput,
+    mut button: SaveButtonInput,
 ) -> Result<DashboardButtonView, IpcError> {
     let db = state.database_arc();
     let now_ms = now_unix_ms();
-    db.with_connection(|c| {
-        let profile_id = if let Some(dev) = device_id.as_deref() {
-            ensure_device_profile(c, &dashboard_id, dev, now_ms)?
-        } else {
-            resolve_dashboard_by_id_for_device(c, &dashboard_id, None)?
-                .ok_or_else(|| AppError::Validation("dashboard not found".to_string()))?
-                .profile_id
-        };
-        upsert_button_with_action(c, &profile_id, &button, now_ms)
-    })
-    .map_err(|e| IpcError::from(&e))
+    let res = db
+        .with_connection(|c| {
+            let profile_id = if let Some(dev) = device_id.as_deref() {
+                let (pid, id_map) =
+                    ensure_device_profile_with_clone_map(c, &dashboard_id, dev, now_ms)?;
+                if let Some(ref old_id) = button.id {
+                    if let Some(mapped_id) = id_map.get(old_id) {
+                        button.id = Some(mapped_id.clone());
+                    }
+                }
+                pid
+            } else {
+                resolve_dashboard_by_id_for_device(c, &dashboard_id, None)?
+                    .ok_or_else(|| AppError::Validation("dashboard not found".to_string()))?
+                    .profile_id
+            };
+            upsert_button_with_action(c, &profile_id, &button, now_ms)
+        })
+        .map_err(|e| IpcError::from(&e))?;
+    state
+        .server()
+        .broadcast_dashboard_updated(Some(dashboard_id));
+    Ok(res)
 }
 
 /// Deletes a dashboard button and its cascaded action config (local Admin only).
@@ -413,10 +442,48 @@ pub fn save_dashboard_button(
 pub fn delete_dashboard_button(
     state: State<'_, AppState>,
     button_id: String,
+    dashboard_id: Option<String>,
+    device_id: Option<String>,
 ) -> Result<bool, IpcError> {
     let db = state.database_arc();
-    db.with_connection(|c| repo_delete_button(c, &button_id))
-        .map_err(|e| IpcError::from(&e))
+    let now_ms = now_unix_ms();
+    let dash_for_broadcast = dashboard_id.clone();
+    let res = db
+        .with_connection(|c| {
+            let target_btn_id =
+                if let (Some(did), Some(dev)) = (dashboard_id.as_deref(), device_id.as_deref()) {
+                    let (_, id_map) = ensure_device_profile_with_clone_map(c, did, dev, now_ms)?;
+                    id_map
+                        .get(&button_id)
+                        .cloned()
+                        .unwrap_or_else(|| button_id.clone())
+                } else {
+                    button_id.clone()
+                };
+            repo_delete_button(c, &target_btn_id)
+        })
+        .map_err(|e| IpcError::from(&e))?;
+    state
+        .server()
+        .broadcast_dashboard_updated(dash_for_broadcast);
+    Ok(res)
+}
+
+/// Deletes a device-specific profile override so the device falls back to `shared`.
+#[tauri::command]
+pub fn reset_device_dashboard_profile(
+    state: State<'_, AppState>,
+    dashboard_id: String,
+    device_id: String,
+) -> Result<bool, IpcError> {
+    let db = state.database_arc();
+    let res = db
+        .with_connection(|c| repo_delete_device_profile(c, &dashboard_id, &device_id))
+        .map_err(|e| IpcError::from(&e))?;
+    state
+        .server()
+        .broadcast_dashboard_updated(Some(dashboard_id));
+    Ok(res)
 }
 
 /// Lists all in-memory pending dangerous-action confirmations for local desktop approval.

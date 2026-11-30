@@ -493,6 +493,125 @@ pub fn ensure_device_profile(
     Ok(prof_id)
 }
 
+/// Ensures a device-specific profile exists for `(dashboard_id, device_id)`.
+/// If newly created, copies all buttons and action configs from the dashboard's
+/// `shared` profile and returns `(device_profile_id, old_btn_id -> new_btn_id)`.
+pub fn ensure_device_profile_with_clone_map(
+    conn: &mut Connection,
+    dashboard_id: &str,
+    device_id: &str,
+    now_ms: i64,
+) -> AppResult<(String, std::collections::HashMap<String, String>)> {
+    let mut id_map = std::collections::HashMap::new();
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT id FROM dashboard_profiles WHERE dashboard_id = ?1 AND device_id = ?2 AND profile_type = 'device'",
+            params![dashboard_id, device_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| AppError::Database(format!("failed to lookup device profile: {e}")))?;
+
+    if let Some(id) = existing {
+        return Ok((id, id_map));
+    }
+
+    let tx = conn
+        .transaction()
+        .map_err(|e| AppError::Database(format!("failed to start device profile tx: {e}")))?;
+
+    let prof_id = new_id("prof");
+    tx.execute(
+        "INSERT INTO dashboard_profiles (id, dashboard_id, device_id, profile_type, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 'device', ?4, ?4)",
+        params![prof_id, dashboard_id, device_id, now_ms],
+    )
+    .map_err(|e| AppError::Database(format!("failed to insert device profile: {e}")))?;
+
+    let shared_prof_id: Option<String> = tx
+        .query_row(
+            "SELECT id FROM dashboard_profiles WHERE dashboard_id = ?1 AND profile_type = 'shared'",
+            params![dashboard_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| AppError::Database(format!("failed to lookup shared profile: {e}")))?;
+
+    if let Some(spid) = shared_prof_id {
+        let mut cloned_btns: Vec<(String, String)> = Vec::new();
+        {
+            let mut stmt = tx
+                .prepare("SELECT id FROM dashboard_buttons WHERE dashboard_profile_id = ?1")
+                .map_err(|e| {
+                    AppError::Database(format!("failed to prepare shared buttons query: {e}"))
+                })?;
+            let rows = stmt
+                .query_map(params![spid], |r| r.get::<_, String>(0))
+                .map_err(|e| AppError::Database(format!("failed to list shared buttons: {e}")))?;
+            for row in rows {
+                let old_id = row.map_err(|e| AppError::Database(format!("bad button row: {e}")))?;
+                let new_btn_id = new_id("btn");
+                id_map.insert(old_id.clone(), new_btn_id.clone());
+                cloned_btns.push((old_id, new_btn_id));
+            }
+        }
+
+        for (old_btn_id, new_btn_id) in cloned_btns {
+            tx.execute(
+                "INSERT INTO dashboard_buttons (
+                    id, dashboard_profile_id, title, icon_type, icon_value, background_color,
+                    text_color, width_cells, height_cells, grid_x, grid_y, show_icon, show_text,
+                    text_size, text_position, border_config, sort_order, created_at, updated_at
+                 )
+                 SELECT ?1, ?2, title, icon_type, icon_value, background_color,
+                        text_color, width_cells, height_cells, grid_x, grid_y, show_icon, show_text,
+                        text_size, text_position, border_config, sort_order, ?3, ?3
+                 FROM dashboard_buttons WHERE id = ?4",
+                params![new_btn_id, prof_id, now_ms, old_btn_id],
+            )
+            .map_err(|e| {
+                AppError::Database(format!("failed to copy button to device profile: {e}"))
+            })?;
+
+            let new_act_id = new_id("act");
+            tx.execute(
+                "INSERT INTO action_configs (
+                    id, button_id, action_type, behavior_type, configuration_json,
+                    requires_confirmation, enabled, created_at, updated_at
+                 )
+                 SELECT ?1, ?2, action_type, behavior_type, configuration_json,
+                        requires_confirmation, enabled, ?3, ?3
+                 FROM action_configs WHERE button_id = ?4",
+                params![new_act_id, new_btn_id, now_ms, old_btn_id],
+            )
+            .map_err(|e| {
+                AppError::Database(format!(
+                    "failed to copy action_config to device profile: {e}"
+                ))
+            })?;
+        }
+    }
+
+    tx.commit()
+        .map_err(|e| AppError::Database(format!("failed to commit device profile tx: {e}")))?;
+    Ok((prof_id, id_map))
+}
+
+/// Deletes a device-specific profile override so the device falls back to `shared`.
+pub fn delete_device_profile(
+    conn: &Connection,
+    dashboard_id: &str,
+    device_id: &str,
+) -> AppResult<bool> {
+    let deleted = conn
+        .execute(
+            "DELETE FROM dashboard_profiles WHERE dashboard_id = ?1 AND device_id = ?2 AND profile_type = 'device'",
+            params![dashboard_id, device_id],
+        )
+        .map_err(|e| AppError::Database(format!("failed to delete device profile: {e}")))?;
+    Ok(deleted > 0)
+}
+
 /// Resolves the active dashboard for `device_id` (`device` override > `shared`).
 pub fn resolve_active_dashboard_for_device(
     conn: &mut Connection,

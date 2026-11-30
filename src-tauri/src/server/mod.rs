@@ -130,6 +130,12 @@ pub struct ActionResultBroadcast {
     pub failure_reason: Option<String>,
 }
 
+/// Broadcast payload sent to active WS sessions when a dashboard or its buttons change.
+#[derive(Debug, Clone)]
+pub struct DashboardUpdatedBroadcast {
+    pub dashboard_id: Option<String>,
+}
+
 /// Manages the lifecycle of the single embedded HTTP/WS LAN server.
 pub struct ServerManager {
     limits: ServerLimits,
@@ -140,6 +146,7 @@ pub struct ServerManager {
     database: Option<Arc<Database>>,
     action_engine: Option<Arc<ActionEngine>>,
     action_result_tx: broadcast::Sender<ActionResultBroadcast>,
+    dashboard_updated_tx: broadcast::Sender<DashboardUpdatedBroadcast>,
     on_pairing_changed: RwLock<Option<PairingChangeCallback>>,
     on_confirmation_required: RwLock<Option<PairingChangeCallback>>,
 }
@@ -233,6 +240,7 @@ impl ServerManager {
             last_error: None,
         };
         let (action_result_tx, _) = broadcast::channel(64);
+        let (dashboard_updated_tx, _) = broadcast::channel(32);
 
         Self {
             limits,
@@ -243,6 +251,7 @@ impl ServerManager {
             database,
             action_engine,
             action_result_tx,
+            dashboard_updated_tx,
             on_pairing_changed: RwLock::new(None),
             on_confirmation_required: RwLock::new(None),
         }
@@ -267,6 +276,13 @@ impl ServerManager {
     /// Notifies active WS sessions of a locally resolved action result.
     pub fn notify_action_result(&self, msg: ActionResultBroadcast) {
         let _ = self.action_result_tx.send(msg);
+    }
+
+    /// Broadcasts `dashboard.updated` to all authenticated WS sessions (best-effort).
+    pub fn broadcast_dashboard_updated(&self, dashboard_id: Option<String>) {
+        let _ = self
+            .dashboard_updated_tx
+            .send(DashboardUpdatedBroadcast { dashboard_id });
     }
 
     /// Returns the current honest server status snapshot.
@@ -493,6 +509,7 @@ impl ServerManager {
             self.database.clone(),
             self.action_engine.clone(),
             self.action_result_tx.clone(),
+            self.dashboard_updated_tx.clone(),
             pairing_cb,
             confirm_cb,
         ));

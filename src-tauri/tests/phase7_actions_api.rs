@@ -24,8 +24,8 @@ use mintdeck_lib::actions::{
 };
 use mintdeck_lib::database::connection::DATABASE_FILE_NAME;
 use mintdeck_lib::database::repositories::dashboards_repository::{
-    ensure_default_dashboard, ensure_device_profile, find_action_by_id, upsert_button_with_action,
-    SaveButtonInput,
+    ensure_default_dashboard, ensure_device_profile, find_action_by_id,
+    resolve_dashboard_by_id_for_device, upsert_button_with_action, SaveButtonInput,
 };
 use mintdeck_lib::database::repositories::devices_repository::count_audit_logs_by_event;
 use mintdeck_lib::database::Database;
@@ -463,6 +463,139 @@ async fn phase7_dashboards_actions_rbac_idempotency_confirmation_and_override() 
         .with_connection(|c| count_audit_logs_by_event(c, "action_confirmation_approved"))
         .unwrap();
     assert_eq!(approved_audits, 1);
+
+    manager.stop().await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn dashboard_mutation_broadcasts_live_update_to_connected_ws_clients() {
+    let dir = std::env::temp_dir().join("mintdeck_p9_ws_broadcast");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join(DATABASE_FILE_NAME);
+    let db = Arc::new(Database::initialize_at(db_path.clone()).unwrap());
+    let pepper = HostPepper::load_or_create_at(&pepper_path_for_db(&db_path)).unwrap();
+    let pairing = Arc::new(DevicePairingService::new(Arc::clone(&db), pepper).unwrap());
+    let registry = Arc::new(PendingConfirmationRegistry::new(Arc::clone(&db)));
+    let backend = Arc::new(MockActionBackend::new());
+    let engine = Arc::new(ActionEngine::new(Arc::clone(&db), registry, backend));
+    let manager = ServerManager::with_action_engine(
+        0,
+        "lo-test".to_string(),
+        ServerLimits {
+            max_concurrent_connections: 16,
+            ws_idle_timeout: Duration::from_secs(10),
+        },
+        Some(Arc::clone(&pairing)),
+        None,
+        Some(Arc::clone(&db)),
+        Some(Arc::clone(&engine)),
+    );
+    let snap = manager
+        .start_on_address(Ipv4Addr::LOCALHOST, 0, "lo-test", "lo-test")
+        .await
+        .unwrap();
+    let port: u16 = snap
+        .dashboard_url
+        .as_deref()
+        .unwrap()
+        .strip_prefix("http://127.0.0.1:")
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let v_req = pairing
+        .create_pairing_request(
+            "dev_p9_v1",
+            "Phone Viewer",
+            "secret_p9_v1_0123456789",
+            "test",
+        )
+        .unwrap();
+    pairing
+        .approve_pairing(&v_req.request_id, RemoteRole::Viewer)
+        .unwrap();
+    let viewer_tok = pairing
+        .claim_pairing(&v_req.request_id, "secret_p9_v1_0123456789")
+        .unwrap()
+        .token;
+
+    // Seed default dashboard and connect WS client without calling dashboard.refresh.
+    let dash_id = db
+        .with_connection(|c| ensure_default_dashboard(c, 1000))
+        .unwrap();
+    let mut ws = connect_ws(port).await;
+    ws.send(WsMessage::Text(
+        json!({"type": "auth", "token": viewer_tok, "device_id": "dev_p9_v1"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let auth_txt = ws.next().await.unwrap().unwrap().into_text().unwrap();
+    assert!(auth_txt.contains("auth.ok"));
+
+    // Mutate dashboard (add a new button) and trigger broadcast_dashboard_updated.
+    let shared_prof_id = db
+        .with_connection(|c| resolve_dashboard_by_id_for_device(c, &dash_id, None))
+        .unwrap()
+        .unwrap()
+        .profile_id;
+    db.with_connection(|c| {
+        upsert_button_with_action(
+            c,
+            &shared_prof_id,
+            &SaveButtonInput {
+                id: None,
+                title: "Live Broadcast Button".to_string(),
+                icon_type: "builtin".to_string(),
+                icon_value: Some("⚡".to_string()),
+                background_color: Some("#238636".to_string()),
+                text_color: Some("#ffffff".to_string()),
+                width_cells: 1,
+                height_cells: 1,
+                grid_x: 2,
+                grid_y: 0,
+                show_icon: true,
+                show_text: true,
+                text_size: None,
+                text_position: None,
+                border_config: None,
+                sort_order: 2,
+                action_type: "audio".to_string(),
+                behavior_type: "single".to_string(),
+                configuration_json: r#"{"operation":"volume_up","step_percent":5}"#.to_string(),
+                requires_confirmation: false,
+                enabled: true,
+            },
+            2000,
+        )
+    })
+    .unwrap();
+
+    manager.broadcast_dashboard_updated(Some(dash_id.clone()));
+
+    let upd_txt = tokio::time::timeout(Duration::from_secs(3), ws.next())
+        .await
+        .expect("timed out waiting for dashboard.updated")
+        .unwrap()
+        .unwrap()
+        .into_text()
+        .unwrap();
+    let upd_json: Value = serde_json::from_str(&upd_txt).unwrap();
+    assert_eq!(upd_json["type"], "dashboard.updated");
+    assert_eq!(upd_json["data"]["dashboard"]["id"], dash_id);
+    let buttons = upd_json["data"]["buttons"].as_array().unwrap();
+    assert!(
+        buttons
+            .iter()
+            .any(|b| b["title"] == "Live Broadcast Button"),
+        "expected new button in broadcast: {upd_txt}"
+    );
 
     manager.stop().await;
     let _ = fs::remove_dir_all(&dir);

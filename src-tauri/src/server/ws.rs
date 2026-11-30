@@ -22,6 +22,7 @@ use tracing::{debug, info, warn};
 use crate::actions::{ActionExecuteOutcome, ActionExecuteRequest, ConfirmationError};
 use crate::database::repositories::dashboards_repository::{
     find_action_by_id, find_action_for_button, resolve_active_dashboard_for_device,
+    resolve_dashboard_by_id_for_device,
 };
 use crate::database::repositories::devices_repository::insert_audit_log;
 use crate::devices::AuthenticatedDevice;
@@ -29,7 +30,7 @@ use crate::error::AppError;
 use crate::monitoring::{FilteredMonitoringPayload, MonitoringCategory, MonitoringSnapshot};
 use crate::security::auth::RemoteRole;
 use crate::server::http::HttpServerState;
-use crate::server::ActionResultBroadcast;
+use crate::server::{ActionResultBroadcast, DashboardUpdatedBroadcast};
 
 /// Maximum allowed WebSocket message and frame payload size (64 KiB).
 pub const MAX_WS_MESSAGE_BYTES: usize = 65_536;
@@ -171,6 +172,7 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<HttpServerState>
 
     let mut session = WsSessionState::new();
     let mut action_result_rx = state.action_result_tx.subscribe();
+    let mut dashboard_updated_rx = state.dashboard_updated_tx.subscribe();
 
     loop {
         tokio::select! {
@@ -259,6 +261,32 @@ async fn handle_ws_connection(mut socket: WebSocket, state: Arc<HttpServerState>
                         if let Ok(txt) = serde_json::to_string(&frame) {
                             if socket.send(Message::Text(txt.into())).await.is_err() {
                                 break;
+                            }
+                        }
+                    }
+                }
+            }
+            dash_upd = dashboard_updated_rx.recv(), if session.authed.is_some() => {
+                if let Ok(DashboardUpdatedBroadcast { dashboard_id }) = dash_upd {
+                    if let (Some(dev), Some(db)) = (session.authed.as_ref(), state.database.as_ref()) {
+                        let db = Arc::clone(db);
+                        let dev_id = dev.device_id.clone();
+                        let res = tokio::task::spawn_blocking(move || {
+                            db.with_connection(|c| match dashboard_id.as_deref() {
+                                Some(did) => resolve_dashboard_by_id_for_device(c, did, Some(&dev_id)),
+                                None => resolve_active_dashboard_for_device(c, &dev_id).map(Some),
+                            })
+                        })
+                        .await;
+                        if let Ok(Ok(Some(resolved))) = res {
+                            let frame = json!({
+                                "type": "dashboard.updated",
+                                "data": resolved
+                            });
+                            if let Ok(txt) = serde_json::to_string(&frame) {
+                                if socket.send(Message::Text(txt.into())).await.is_err() {
+                                    break;
+                                }
                             }
                         }
                     }

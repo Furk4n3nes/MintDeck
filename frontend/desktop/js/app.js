@@ -256,7 +256,37 @@
     }
   }
 
+  function syncDashboardDeviceSelector(list) {
+    var sel = document.getElementById("dash-profile-device");
+    if (!sel) { return; }
+    var prev = sel.value || "";
+    sel.innerHTML = "";
+    var sharedOpt = document.createElement("option");
+    sharedOpt.value = "";
+    sharedOpt.textContent = "Ortak Profil (Tüm Cihazlar)";
+    sel.appendChild(sharedOpt);
+
+    var foundPrev = false;
+    if (list && list.length > 0) {
+      for (var i = 0; i < list.length; i++) {
+        var dev = list[i];
+        var opt = document.createElement("option");
+        opt.value = dev.id;
+        opt.textContent = (dev.device_name || dev.id) + " (" + dev.id + ")";
+        if (dev.id === prev) {
+          opt.selected = true;
+          foundPrev = true;
+        }
+        sel.appendChild(opt);
+      }
+    }
+    if (!foundPrev) {
+      sel.value = "";
+    }
+  }
+
   function renderPairedDevices(list, invoke) {
+    syncDashboardDeviceSelector(list);
     var container = document.getElementById("paired-devices-list");
     if (!container) {
       return;
@@ -1056,11 +1086,14 @@
     }, 3000);
 
     var dashSelect = document.getElementById("dash-select");
+    var profileDeviceSelect = document.getElementById("dash-profile-device");
+    var resetProfileBtn = document.getElementById("btn-dash-reset-profile");
     var gridCanvas = document.getElementById("dash-grid-canvas");
     var gridDimsEl = document.getElementById("dash-grid-dims");
     var gridWarnEl = document.getElementById("dash-grid-warning");
     var form = document.getElementById("dash-btn-form");
     var activeDashId = null;
+    var activeProfileDeviceId = null;
     var currentLayoutButtons = [];
     var selectedBtnId = null;
     var draggedBtnId = null;
@@ -1308,7 +1341,7 @@
       try {
         await invoke("save_dashboard_button", {
           dashboardId: activeDashId,
-          deviceId: null,
+          deviceId: activeProfileDeviceId,
           button: payload
         });
         selectedBtnId = b.id;
@@ -1323,7 +1356,7 @@
 
     async function loadDashboardLayout(dashId) {
       if (!dashId || !gridCanvas) { return; }
-      var layout = await invoke("get_dashboard_layout", { dashboardId: dashId, deviceId: null });
+      var layout = await invoke("get_dashboard_layout", { dashboardId: dashId, deviceId: activeProfileDeviceId });
       currentLayoutButtons = (layout && layout.buttons) ? layout.buttons : [];
 
       gridCols = 6;
@@ -1466,6 +1499,38 @@
       });
     }
 
+    if (profileDeviceSelect) {
+      profileDeviceSelect.addEventListener("change", function () {
+        activeProfileDeviceId = profileDeviceSelect.value || null;
+        if (resetProfileBtn) {
+          if (activeProfileDeviceId) {
+            resetProfileBtn.classList.remove("hidden");
+          } else {
+            resetProfileBtn.classList.add("hidden");
+          }
+        }
+        resetButtonForm();
+        loadDashboardLayout(activeDashId);
+      });
+    }
+
+    if (resetProfileBtn) {
+      resetProfileBtn.addEventListener("click", async function () {
+        if (!activeDashId || !activeProfileDeviceId) { return; }
+        try {
+          await invoke("reset_device_dashboard_profile", {
+            dashboardId: activeDashId,
+            deviceId: activeProfileDeviceId
+          });
+          resetButtonForm();
+          await loadDashboardLayout(activeDashId);
+          showInfo("Device override reset to shared profile.");
+        } catch (err) {
+          showError("Failed to reset device profile (" + formatError(err) + ").");
+        }
+      });
+    }
+
     var btnNew = document.getElementById("btn-dash-new");
     if (btnNew) {
       btnNew.addEventListener("click", async function () {
@@ -1541,7 +1606,11 @@
         var bid = document.getElementById("btn-edit-id").value;
         if (!bid) { return; }
         try {
-          await invoke("delete_dashboard_button", { buttonId: bid });
+          await invoke("delete_dashboard_button", {
+            buttonId: bid,
+            dashboardId: activeDashId,
+            deviceId: activeProfileDeviceId
+          });
           resetButtonForm();
           await loadDashboardLayout(activeDashId);
           showInfo("Button deleted.");
@@ -1616,7 +1685,7 @@
         try {
           await invoke("save_dashboard_button", {
             dashboardId: activeDashId,
-            deviceId: null,
+            deviceId: activeProfileDeviceId,
             button: payload
           });
           resetButtonForm();

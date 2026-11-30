@@ -122,6 +122,7 @@ pub fn run() -> AppResult<()> {
             app::commands::get_dashboard_layout,
             app::commands::save_dashboard_button,
             app::commands::delete_dashboard_button,
+            app::commands::reset_device_dashboard_profile,
             app::commands::list_pending_confirmations,
             app::commands::approve_pending_action,
             app::commands::reject_pending_action,

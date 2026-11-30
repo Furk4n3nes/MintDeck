@@ -47,6 +47,7 @@ use crate::monitoring::{
     MonitoringService,
 };
 use crate::security::auth::RemoteRole;
+use crate::server::DashboardUpdatedBroadcast;
 use crate::server::{ws, ActionResultBroadcast};
 
 /// Maximum allowed HTTP request body size (64 KiB).
@@ -77,6 +78,7 @@ pub struct HttpServerState {
     pub database: Option<Arc<Database>>,
     pub action_engine: Option<Arc<ActionEngine>>,
     pub action_result_tx: broadcast::Sender<ActionResultBroadcast>,
+    pub dashboard_updated_tx: broadcast::Sender<DashboardUpdatedBroadcast>,
     pub on_pairing_changed: Option<PairingChangeCallback>,
     pub on_confirmation_required: Option<PairingChangeCallback>,
 }
@@ -93,6 +95,7 @@ impl HttpServerState {
         database: Option<Arc<Database>>,
         action_engine: Option<Arc<ActionEngine>>,
         action_result_tx: broadcast::Sender<ActionResultBroadcast>,
+        dashboard_updated_tx: broadcast::Sender<DashboardUpdatedBroadcast>,
         on_pairing_changed: Option<PairingChangeCallback>,
         on_confirmation_required: Option<PairingChangeCallback>,
     ) -> Self {
@@ -110,6 +113,7 @@ impl HttpServerState {
             database,
             action_engine,
             action_result_tx,
+            dashboard_updated_tx,
             on_pairing_changed,
             on_confirmation_required,
         }
