@@ -618,7 +618,7 @@ Supported message types:
 | `monitoring.update` | Updated monitoring values (changed fields) |
 | `monitoring.snapshot` | Initial full monitoring snapshot after authentication |
 | `device.status` | Device role or connection status changed |
-| `dashboard.updated` | Active dashboard configuration resolved for the requesting device (sent in response to `dashboard.refresh`) |
+| `dashboard.updated` | Dashboard configuration resolved for the authenticated device's own profile (`device` override > `shared`), sent in response to `dashboard.refresh` and pushed live to all authenticated WS sessions after local desktop dashboard/button mutations (add, move, edit, delete, profile reset) |
 | `action.result` | Action execution result (`status`: `"success"` with `execution_id`, `cached`, `result`; or `"cancelled"` with `execution_id`) |
 | `action.confirmation_required` | Informational notice that a dangerous action is awaiting local desktop approval (`execution_id`, `status: "pending_confirmation"`, `expires_at_ms`; cannot be approved remotely) |
 | `server.warning` | Important server warning (e.g., shutdown notice) |
