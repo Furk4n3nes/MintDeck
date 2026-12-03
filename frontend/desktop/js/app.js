@@ -1396,10 +1396,18 @@
         var bg = b.background_color || "#1f6feb";
         var fg = b.text_color || "#ffffff";
         var selCls = (b.id === selectedBtnId) ? " selected" : "";
+        var iconHtml = "";
+        if (b.icon_value) {
+          if (b.icon_value.indexOf("data:image/") === 0) {
+            iconHtml = '<img src="' + escapeHtml(b.icon_value) + '" class="designer-btn-icon-img" alt="">';
+          } else {
+            iconHtml = '<span class="designer-btn-icon">' + escapeHtml(b.icon_value) + '</span>';
+          }
+        }
         html.push(
           '<div class="designer-btn' + selCls + '" draggable="true" data-idx="' + i + '" data-btn-id="' + escapeHtml(b.id) + '" ' +
           'style="grid-column:' + gx + ' / span ' + w + ';grid-row:' + gy + ' / span ' + h + ';background-color:' + escapeHtml(bg) + ';color:' + escapeHtml(fg) + ';">' +
-            (b.icon_value ? ('<span class="designer-btn-icon">' + escapeHtml(b.icon_value) + '</span>') : '') +
+            iconHtml +
             '<span class="designer-btn-title">' + escapeHtml(b.title) + '</span>' +
             '<span class="designer-btn-meta">' + w + 'x' + h + ' · ' + escapeHtml(atype) + '</span>' +
           '</div>'
@@ -1646,7 +1654,7 @@
         if (apps && apps.length > 0) {
           for (var i = 0; i < apps.length; i++) {
             var a = apps[i];
-            installedAppsMap[a.desktop_id] = a.name;
+            installedAppsMap[a.desktop_id] = a;
             var opt = document.createElement("option");
             opt.value = a.desktop_id;
             opt.textContent = a.name + " (" + a.desktop_id + ")";
@@ -1662,9 +1670,11 @@
       applyInstalledAppBtn.addEventListener("click", function () {
         if (!installedAppSelect || !installedAppSelect.value) { return; }
         var did = installedAppSelect.value;
-        var appName = installedAppsMap[did] || did;
+        var appEntry = installedAppsMap[did];
+        var appName = (appEntry && appEntry.name) ? appEntry.name : did;
         var actEl = document.getElementById("btn-edit-action-type");
         var titleEl = document.getElementById("btn-edit-title");
+        var iconEl = document.getElementById("btn-edit-icon");
         var cfgEl = document.getElementById("btn-edit-config");
         if (actEl) {
           actEl.value = "command";
@@ -1672,6 +1682,9 @@
         }
         if (titleEl && !titleEl.value.trim()) {
           titleEl.value = appName;
+        }
+        if (iconEl && appEntry && appEntry.icon_data_url) {
+          iconEl.value = appEntry.icon_data_url;
         }
         if (cfgEl) {
           cfgEl.value = JSON.stringify({ desktop_id: did }, null, 2);

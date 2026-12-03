@@ -882,6 +882,26 @@ mod tests {
         assert_eq!(scanned[0].desktop_id, "my-test-app.desktop");
         assert_eq!(scanned[0].name, "My Test App");
 
+        let icon_dir = dir.join("icons");
+        std::fs::create_dir_all(&icon_dir).unwrap();
+        std::fs::write(icon_dir.join("sample.svg"), b"<svg></svg>").unwrap();
+        std::fs::write(icon_dir.join("sample.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let data_url = crate::actions::command::resolve_desktop_icon_data_url_in_dirs(
+            "sample",
+            std::slice::from_ref(&icon_dir),
+        )
+        .unwrap();
+        assert!(data_url.starts_with("data:image/png;base64,"));
+
+        std::fs::write(icon_dir.join("huge.png"), vec![0u8; 65 * 1024]).unwrap();
+        assert!(
+            crate::actions::command::resolve_desktop_icon_data_url_in_dirs(
+                "huge",
+                std::slice::from_ref(&icon_dir),
+            )
+            .is_none()
+        );
+
         let backend = MockBackend::new(SessionType::X11);
         let valid_cfg = CommandActionConfig {
             program: String::new(),

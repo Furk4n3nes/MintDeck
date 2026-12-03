@@ -567,6 +567,14 @@ body.theme-light .designer-cell {
   line-height: 1.2;
 }
 
+.designer-btn-icon-img {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  display: block;
+  margin-bottom: 2px;
+}
+
 .designer-btn-title {
   font-size: 0.8rem;
   font-weight: 600;

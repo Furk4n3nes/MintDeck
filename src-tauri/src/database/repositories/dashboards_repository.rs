@@ -782,6 +782,13 @@ pub fn upsert_button_with_action(
             "button dimensions must be 1x1, 2x1, 1x2, or 2x2".to_string(),
         ));
     }
+    if let Some(ref icon_val) = input.icon_value {
+        if icon_val.len() > 98_304 {
+            return Err(AppError::Validation(
+                "button icon_value exceeds maximum size (96 KiB)".to_string(),
+            ));
+        }
+    }
 
     let btn_id = input.id.clone().unwrap_or_else(|| new_id("btn"));
     let act_id = new_id("act");

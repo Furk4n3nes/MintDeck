@@ -281,6 +281,12 @@
       line-height: 1.2;
       margin-bottom: 2px;
     }
+    .deck-btn-icon-img {
+      width: 32px;
+      height: 32px;
+      display: block;
+      margin: 0 auto 4px auto;
+    }
     .deck-btn-title {
       display: block;
       word-wrap: break-word;
@@ -1741,10 +1747,18 @@
           if (b.text_color) { el.style.color = b.text_color; }
 
           if (b.show_icon && b.icon_value) {
-            var iconSpan = document.createElement("span");
-            iconSpan.className = "deck-btn-icon";
-            iconSpan.textContent = b.icon_value;
-            el.appendChild(iconSpan);
+            if (b.icon_value.indexOf("data:image/") === 0) {
+              var iconImg = document.createElement("img");
+              iconImg.className = "deck-btn-icon-img";
+              iconImg.alt = "";
+              iconImg.src = b.icon_value;
+              el.appendChild(iconImg);
+            } else {
+              var iconSpan = document.createElement("span");
+              iconSpan.className = "deck-btn-icon";
+              iconSpan.textContent = b.icon_value;
+              el.appendChild(iconSpan);
+            }
           }
           if (b.show_text !== false) {
             var titleSpan = document.createElement("span");
