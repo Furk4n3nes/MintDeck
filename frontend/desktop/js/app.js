@@ -1633,6 +1633,54 @@
       applyPresetBtn.addEventListener("click", applySelectedPreset);
     }
 
+    var installedAppSelect = document.getElementById("btn-installed-app");
+    var applyInstalledAppBtn = document.getElementById("btn-apply-installed-app");
+    var installedAppsMap = {};
+
+    async function loadInstalledAppsList() {
+      if (!installedAppSelect) { return; }
+      try {
+        var apps = await invoke("list_installed_apps");
+        installedAppsMap = {};
+        installedAppSelect.innerHTML = '<option value="">Uygulama seçin...</option>';
+        if (apps && apps.length > 0) {
+          for (var i = 0; i < apps.length; i++) {
+            var a = apps[i];
+            installedAppsMap[a.desktop_id] = a.name;
+            var opt = document.createElement("option");
+            opt.value = a.desktop_id;
+            opt.textContent = a.name + " (" + a.desktop_id + ")";
+            installedAppSelect.appendChild(opt);
+          }
+        }
+      } catch (err) {
+        // ignore scan failures silently in UI
+      }
+    }
+
+    if (applyInstalledAppBtn) {
+      applyInstalledAppBtn.addEventListener("click", function () {
+        if (!installedAppSelect || !installedAppSelect.value) { return; }
+        var did = installedAppSelect.value;
+        var appName = installedAppsMap[did] || did;
+        var actEl = document.getElementById("btn-edit-action-type");
+        var titleEl = document.getElementById("btn-edit-title");
+        var cfgEl = document.getElementById("btn-edit-config");
+        if (actEl) {
+          actEl.value = "command";
+          populatePresetOptions("command");
+        }
+        if (titleEl && !titleEl.value.trim()) {
+          titleEl.value = appName;
+        }
+        if (cfgEl) {
+          cfgEl.value = JSON.stringify({ desktop_id: did }, null, 2);
+        }
+      });
+    }
+
+    loadInstalledAppsList();
+
     var placementInputs = ["btn-edit-size", "btn-edit-x", "btn-edit-y"];
     for (var pi = 0; pi < placementInputs.length; pi++) {
       var pEl = document.getElementById(placementInputs[pi]);

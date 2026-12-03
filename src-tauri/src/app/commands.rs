@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 use tracing::{debug, error, info};
 
+use crate::actions::command::{list_installed_desktop_apps, InstalledAppInfo};
 use crate::actions::{ActionExecuteOutcome, PendingConfirmationEntry};
 use crate::app::{AppInfo, AppState, ConnectionQrInfo, FoundationHealth, FrontendReadyAck};
 use crate::database::repositories::dashboards_repository::{
@@ -308,6 +309,12 @@ fn now_unix_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// Lists installed Linux desktop applications from `.desktop` entries (local Admin only).
+#[tauri::command]
+pub fn list_installed_apps() -> Result<Vec<InstalledAppInfo>, IpcError> {
+    Ok(list_installed_desktop_apps())
 }
 
 /// Lists all non-deleted dashboards (local Admin only).

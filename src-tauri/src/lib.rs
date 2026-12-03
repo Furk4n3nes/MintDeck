@@ -115,6 +115,7 @@ pub fn run() -> AppResult<()> {
             app::commands::get_monitoring_history,
             app::commands::list_monitoring_history_sources,
             app::commands::list_dashboards,
+            app::commands::list_installed_apps,
             app::commands::create_dashboard,
             app::commands::rename_dashboard,
             app::commands::clone_dashboard,

@@ -796,6 +796,7 @@ mod tests {
             args: vec!["-c".to_string(), "echo hi".to_string()],
             dangerous: None,
             detached: None,
+            desktop_id: None,
         }
         .validate()
         .is_err());
@@ -805,6 +806,7 @@ mod tests {
             args: vec!["systemctl".to_string()],
             dangerous: None,
             detached: None,
+            desktop_id: None,
         }
         .validate()
         .is_err());
@@ -814,6 +816,7 @@ mod tests {
             args: vec!["-rf".to_string()],
             dangerous: None,
             detached: None,
+            desktop_id: None,
         }
         .validate()
         .is_err());
@@ -823,6 +826,7 @@ mod tests {
             args: vec!["hi; rm -rf /".to_string()],
             dangerous: None,
             detached: None,
+            desktop_id: None,
         }
         .validate()
         .is_err());
@@ -832,9 +836,68 @@ mod tests {
             args: vec!["https://example.com".to_string()],
             dangerous: None,
             detached: Some(true),
+            desktop_id: None,
         }
         .validate()
         .is_ok());
+    }
+
+    #[test]
+    fn desktop_id_rejects_traversal_and_launches_valid_entry_detached() {
+        let bad_cases = [
+            "../evil.desktop",
+            "/usr/bin/sh",
+            "/usr/share/applications/foo.desktop",
+            "foo;rm.desktop",
+            "not_a_desktop_file.sh",
+        ];
+        for bad in bad_cases {
+            let cfg = CommandActionConfig {
+                program: String::new(),
+                args: Vec::new(),
+                dangerous: None,
+                detached: None,
+                desktop_id: Some(bad.to_string()),
+            };
+            assert!(cfg.validate().is_err(), "expected error for {bad}");
+        }
+
+        let dir = std::env::temp_dir().join("mintdeck_desktop_id_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("my-test-app.desktop"),
+            "[Desktop Entry]\nType=Application\nName=My Test App\nExec=echo hi\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("hidden-app.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Hidden\nNoDisplay=true\n",
+        )
+        .unwrap();
+
+        let scanned =
+            crate::actions::command::scan_installed_desktop_apps(std::slice::from_ref(&dir));
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].desktop_id, "my-test-app.desktop");
+        assert_eq!(scanned[0].name, "My Test App");
+
+        let backend = MockBackend::new(SessionType::X11);
+        let valid_cfg = CommandActionConfig {
+            program: String::new(),
+            args: Vec::new(),
+            dangerous: None,
+            detached: None,
+            desktop_id: Some("my-test-app.desktop".to_string()),
+        };
+        let out = valid_cfg
+            .execute_with_desktop_dirs(&backend, std::slice::from_ref(&dir))
+            .unwrap();
+        assert_eq!(out.exit_code, 0);
+        assert_eq!(out.stdout, "mock:gtk-launch");
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
