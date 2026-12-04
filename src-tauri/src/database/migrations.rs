@@ -6,7 +6,7 @@ use crate::error::{AppError, AppResult};
 /// Current SQLite schema version (`PRAGMA user_version`) for Phase 7.1.
 ///
 /// Incremental migrations are appended without altering already-applied versions.
-pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 
 struct Migration {
     version: u32,
@@ -216,6 +216,59 @@ const MIGRATIONS: &[Migration] = &[
 
             CREATE INDEX idx_action_logs_status_time
                 ON action_logs(execution_status, executed_at);
+        ",
+    },
+    Migration {
+        version: 5,
+        description: "allow 1..=12 width_cells and height_cells on dashboard_buttons",
+        sql: "
+            CREATE TABLE dashboard_buttons_new (
+                id TEXT PRIMARY KEY,
+                dashboard_profile_id TEXT NOT NULL REFERENCES dashboard_profiles(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                icon_type TEXT NOT NULL,
+                icon_value TEXT,
+                background_color TEXT,
+                text_color TEXT,
+                width_cells INTEGER NOT NULL CHECK (width_cells BETWEEN 1 AND 12),
+                height_cells INTEGER NOT NULL CHECK (height_cells BETWEEN 1 AND 12),
+                grid_x INTEGER NOT NULL CHECK (grid_x >= 0),
+                grid_y INTEGER NOT NULL CHECK (grid_y >= 0),
+                show_icon INTEGER NOT NULL DEFAULT 1 CHECK (show_icon IN (0, 1)),
+                show_text INTEGER NOT NULL DEFAULT 1 CHECK (show_text IN (0, 1)),
+                text_size REAL,
+                text_position TEXT,
+                border_config TEXT,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            INSERT INTO dashboard_buttons_new SELECT * FROM dashboard_buttons;
+
+            CREATE TABLE action_configs_new (
+                id TEXT PRIMARY KEY,
+                button_id TEXT NOT NULL UNIQUE REFERENCES dashboard_buttons_new(id) ON DELETE CASCADE,
+                action_type TEXT NOT NULL CHECK (
+                    action_type IN ('command', 'audio', 'system', 'macro', 'web', 'monitor')
+                ),
+                behavior_type TEXT NOT NULL CHECK (
+                    behavior_type IN ('single', 'toggle', 'multi', 'display')
+                ),
+                configuration_json TEXT NOT NULL,
+                requires_confirmation INTEGER NOT NULL DEFAULT 0 CHECK (requires_confirmation IN (0, 1)),
+                enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            INSERT INTO action_configs_new SELECT * FROM action_configs;
+
+            DROP TABLE action_configs;
+            DROP TABLE dashboard_buttons;
+
+            ALTER TABLE dashboard_buttons_new RENAME TO dashboard_buttons;
+            ALTER TABLE action_configs_new RENAME TO action_configs;
         ",
     },
 ];

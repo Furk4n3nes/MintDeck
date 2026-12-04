@@ -774,12 +774,9 @@ pub fn upsert_button_with_action(
             "button grid coordinates must be non-negative".to_string(),
         ));
     }
-    if !matches!(
-        (input.width_cells, input.height_cells),
-        (1, 1) | (2, 1) | (1, 2) | (2, 2)
-    ) {
+    if !(1..=12).contains(&input.width_cells) || !(1..=12).contains(&input.height_cells) {
         return Err(AppError::Validation(
-            "button dimensions must be 1x1, 2x1, 1x2, or 2x2".to_string(),
+            "button dimensions must be between 1 and 12 cells".to_string(),
         ));
     }
     if let Some(ref icon_val) = input.icon_value {

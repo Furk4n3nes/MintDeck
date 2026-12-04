@@ -1097,6 +1097,8 @@
     var currentLayoutButtons = [];
     var selectedBtnId = null;
     var draggedBtnId = null;
+    var dragGrabCol = 0;
+    var dragGrabRow = 0;
     var gridCols = 6;
     var gridRows = 4;
 
@@ -1254,7 +1256,21 @@
       document.getElementById("btn-edit-id").value = b.id || "";
       document.getElementById("btn-edit-title").value = b.title || "";
       document.getElementById("btn-edit-icon").value = b.icon_value || "";
-      document.getElementById("btn-edit-size").value = b.width_cells + "x" + b.height_cells;
+      var sizeVal = (b.width_cells || 1) + "x" + (b.height_cells || 1);
+      var sizeSel = document.getElementById("btn-edit-size");
+      if (sizeSel) {
+        var hasOpt = false;
+        for (var oi = 0; oi < sizeSel.options.length; oi++) {
+          if (sizeSel.options[oi].value === sizeVal) { hasOpt = true; break; }
+        }
+        if (!hasOpt) {
+          var dynOpt = document.createElement("option");
+          dynOpt.value = sizeVal;
+          dynOpt.textContent = sizeVal;
+          sizeSel.appendChild(dynOpt);
+        }
+        sizeSel.value = sizeVal;
+      }
       document.getElementById("btn-edit-x").value = String(b.grid_x || 0);
       document.getElementById("btn-edit-y").value = String(b.grid_y || 0);
       document.getElementById("btn-edit-bg").value = b.background_color || "#1f6feb";
@@ -1312,6 +1328,47 @@
         if (currentLayoutButtons[i].id === bid) { return currentLayoutButtons[i]; }
       }
       return null;
+    }
+
+    async function resizeButtonToSize(b, newW, newH) {
+      if (!activeDashId || !b) { return; }
+      var payload = {
+        id: b.id,
+        title: b.title,
+        icon_type: b.icon_type || "builtin",
+        icon_value: b.icon_value || null,
+        background_color: b.background_color || "#1f6feb",
+        text_color: b.text_color || "#ffffff",
+        width_cells: newW,
+        height_cells: newH,
+        grid_x: b.grid_x || 0,
+        grid_y: b.grid_y || 0,
+        show_icon: b.show_icon !== false,
+        show_text: b.show_text !== false,
+        text_size: b.text_size || null,
+        text_position: b.text_position || null,
+        border_config: b.border_config || null,
+        sort_order: b.sort_order || 0,
+        action_type: b.action ? b.action.action_type : "audio",
+        behavior_type: b.action ? b.action.behavior_type : "single",
+        configuration_json: b.action ? b.action.configuration_json : "{}",
+        requires_confirmation: b.action ? !!b.action.requires_confirmation : false,
+        enabled: b.action ? b.action.enabled !== false : true
+      };
+      try {
+        await invoke("save_dashboard_button", {
+          dashboardId: activeDashId,
+          deviceId: activeProfileDeviceId,
+          button: payload
+        });
+        selectedBtnId = b.id;
+        await loadDashboardLayout(activeDashId);
+        var updated = findButtonById(b.id);
+        if (updated) { loadButtonIntoForm(updated); }
+        showInfo("Button resized to " + newW + "×" + newH + ".");
+      } catch (err) {
+        showError("Failed to resize button (" + formatError(err) + ").");
+      }
     }
 
     async function moveButtonToCoords(b, newX, newY) {
@@ -1410,11 +1467,55 @@
             iconHtml +
             '<span class="designer-btn-title">' + escapeHtml(b.title) + '</span>' +
             '<span class="designer-btn-meta">' + w + 'x' + h + ' · ' + escapeHtml(atype) + '</span>' +
+            '<span class="resize-handle resize-handle-e" data-dir="e" title="Genişlik"></span>' +
+            '<span class="resize-handle resize-handle-s" data-dir="s" title="Yükseklik"></span>' +
+            '<span class="resize-handle resize-handle-se" data-dir="se" title="Boyutlandır"></span>' +
           '</div>'
         );
       }
 
       gridCanvas.innerHTML = html.join("");
+
+      function computeDropTargetFromPointer(clientX, clientY, b) {
+        var gap = 8;
+        var gridRect = gridCanvas.getBoundingClientRect();
+        var cellStepX = ((gridRect.width - (gridCols - 1) * gap) / gridCols) + gap;
+        var cellStepY = 74 + gap;
+        var hoverCol = Math.max(0, Math.min(gridCols - 1, Math.floor((clientX - gridRect.left) / cellStepX)));
+        var hoverRow = Math.max(0, Math.min(gridRows - 1, Math.floor((clientY - gridRect.top) / cellStepY)));
+        var w = b.width_cells || 1;
+        var h = b.height_cells || 1;
+        var targetX = Math.max(0, Math.min(gridCols - w, hoverCol - dragGrabCol));
+        var targetY = Math.max(0, Math.min(gridRows - h, hoverRow - dragGrabRow));
+        return { x: targetX, y: targetY, w: w, h: h };
+      }
+
+      function handleGridDragOver(ev) {
+        ev.preventDefault();
+        var b = findButtonById(draggedBtnId);
+        if (!b) { return; }
+        var t = computeDropTargetFromPointer(ev.clientX, ev.clientY, b);
+        var check = hasGridConflict(t.x, t.y, t.w, t.h, b.id);
+        highlightDropTarget(t.x, t.y, t.w, t.h, check.valid);
+        showGridWarning(check.valid ? null : check.reason);
+      }
+
+      function handleGridDrop(ev) {
+        ev.preventDefault();
+        var b = findButtonById(draggedBtnId);
+        clearDropHighlights();
+        if (!b) { return; }
+        var t = computeDropTargetFromPointer(ev.clientX, ev.clientY, b);
+        var check = hasGridConflict(t.x, t.y, t.w, t.h, b.id);
+        if (!check.valid) {
+          showGridWarning(check.reason);
+          return;
+        }
+        showGridWarning(null);
+        if (t.x !== (b.grid_x || 0) || t.y !== (b.grid_y || 0)) {
+          moveButtonToCoords(b, t.x, t.y);
+        }
+      }
 
       var cells = gridCanvas.querySelectorAll(".designer-cell");
       for (var ci = 0; ci < cells.length; ci++) {
@@ -1423,33 +1524,8 @@
           var cy = parseInt(this.getAttribute("data-gy"), 10) || 0;
           resetButtonForm(cx, cy);
         });
-        cells[ci].addEventListener("dragover", function (ev) {
-          ev.preventDefault();
-          var b = findButtonById(draggedBtnId);
-          if (!b) { return; }
-          var cx = parseInt(this.getAttribute("data-gx"), 10) || 0;
-          var cy = parseInt(this.getAttribute("data-gy"), 10) || 0;
-          var check = hasGridConflict(cx, cy, b.width_cells || 1, b.height_cells || 1, b.id);
-          highlightDropTarget(cx, cy, b.width_cells || 1, b.height_cells || 1, check.valid);
-          showGridWarning(check.valid ? null : check.reason);
-        });
-        cells[ci].addEventListener("drop", function (ev) {
-          ev.preventDefault();
-          var b = findButtonById(draggedBtnId);
-          clearDropHighlights();
-          if (!b) { return; }
-          var cx = parseInt(this.getAttribute("data-gx"), 10) || 0;
-          var cy = parseInt(this.getAttribute("data-gy"), 10) || 0;
-          var check = hasGridConflict(cx, cy, b.width_cells || 1, b.height_cells || 1, b.id);
-          if (!check.valid) {
-            showGridWarning(check.reason);
-            return;
-          }
-          showGridWarning(null);
-          if (cx !== (b.grid_x || 0) || cy !== (b.grid_y || 0)) {
-            moveButtonToCoords(b, cx, cy);
-          }
-        });
+        cells[ci].addEventListener("dragover", handleGridDragOver);
+        cells[ci].addEventListener("drop", handleGridDrop);
       }
 
       var btnEls = gridCanvas.querySelectorAll(".designer-btn");
@@ -1460,8 +1536,20 @@
             loadButtonIntoForm(currentLayoutButtons[idx]);
           }
         });
+        btnEls[bi].addEventListener("dragover", handleGridDragOver);
+        btnEls[bi].addEventListener("drop", handleGridDrop);
         btnEls[bi].addEventListener("dragstart", function (ev) {
           draggedBtnId = this.getAttribute("data-btn-id");
+          var b = findButtonById(draggedBtnId);
+          var gap = 8;
+          var rect = this.getBoundingClientRect();
+          var gridRect = gridCanvas.getBoundingClientRect();
+          var cellStepX = ((gridRect.width - (gridCols - 1) * gap) / gridCols) + gap;
+          var cellStepY = 74 + gap;
+          var bw = b ? (b.width_cells || 1) : 1;
+          var bh = b ? (b.height_cells || 1) : 1;
+          dragGrabCol = Math.min(bw - 1, Math.max(0, Math.floor((ev.clientX - rect.left) / cellStepX)));
+          dragGrabRow = Math.min(bh - 1, Math.max(0, Math.floor((ev.clientY - rect.top) / cellStepY)));
           this.classList.add("dragging");
           if (ev.dataTransfer) {
             ev.dataTransfer.effectAllowed = "move";
@@ -1473,6 +1561,96 @@
           this.classList.remove("dragging");
           clearDropHighlights();
         });
+
+        var handles = btnEls[bi].querySelectorAll(".resize-handle");
+        for (var hi = 0; hi < handles.length; hi++) {
+          handles[hi].addEventListener("mousedown", function (ev) {
+            ev.stopPropagation();
+            ev.preventDefault();
+            var btnEl = this.parentElement;
+            var bid = btnEl.getAttribute("data-btn-id");
+            var b = findButtonById(bid);
+            if (!b) { return; }
+
+            var dir = this.getAttribute("data-dir") || "se";
+            btnEl.setAttribute("draggable", "false");
+            btnEl.classList.add("resizing");
+
+            var gap = 8;
+            var gridRect = gridCanvas.getBoundingClientRect();
+            var cellW = (gridRect.width - (gridCols - 1) * gap) / gridCols;
+            var cellH = 74;
+            var bx = b.grid_x || 0;
+            var by = b.grid_y || 0;
+            var origW = b.width_cells || 1;
+            var origH = b.height_cells || 1;
+            var curW = origW;
+            var curH = origH;
+            var curValid = true;
+
+            var preview = document.createElement("div");
+            preview.className = "designer-resize-preview resize-valid";
+            preview.style.left = (bx * (cellW + gap)) + "px";
+            preview.style.top = (by * (cellH + gap)) + "px";
+            preview.style.width = (origW * cellW + (origW - 1) * gap) + "px";
+            preview.style.height = (origH * cellH + (origH - 1) * gap) + "px";
+            var badge = document.createElement("span");
+            badge.className = "designer-resize-badge";
+            badge.textContent = origW + "×" + origH;
+            preview.appendChild(badge);
+            gridCanvas.appendChild(preview);
+
+            function clampCells(val, maxVal) {
+              return val < 1 ? 1 : (val > maxVal ? maxVal : val);
+            }
+
+            function onMouseMove(moveEv) {
+              var relX = moveEv.clientX - gridRect.left - bx * (cellW + gap);
+              var relY = moveEv.clientY - gridRect.top - by * (cellH + gap);
+              var maxW = Math.min(12, Math.max(1, gridCols - bx));
+              var maxH = Math.min(12, Math.max(1, gridRows - by));
+              var snapW = clampCells(Math.round((relX + gap / 2) / (cellW + gap)), maxW);
+              var snapH = clampCells(Math.round((relY + gap / 2) / (cellH + gap)), maxH);
+
+              curW = (dir === "s") ? origW : snapW;
+              curH = (dir === "e") ? origH : snapH;
+
+              preview.style.width = (curW * cellW + (curW - 1) * gap) + "px";
+              preview.style.height = (curH * cellH + (curH - 1) * gap) + "px";
+              badge.textContent = curW + "×" + curH;
+
+              var check = hasGridConflict(bx, by, curW, curH, b.id);
+              curValid = check.valid;
+              preview.classList.toggle("resize-valid", check.valid);
+              preview.classList.toggle("resize-invalid", !check.valid);
+              showGridWarning(check.valid ? null : check.reason);
+            }
+
+            function onMouseUp() {
+              document.removeEventListener("mousemove", onMouseMove);
+              document.removeEventListener("mouseup", onMouseUp);
+              btnEl.setAttribute("draggable", "true");
+              btnEl.classList.remove("resizing");
+
+              if (curValid && (curW !== origW || curH !== origH)) {
+                if (preview.parentNode) { preview.parentNode.removeChild(preview); }
+                showGridWarning(null);
+                resizeButtonToSize(b, curW, curH);
+              } else {
+                preview.style.width = (origW * cellW + (origW - 1) * gap) + "px";
+                preview.style.height = (origH * cellH + (origH - 1) * gap) + "px";
+                badge.textContent = origW + "×" + origH;
+                window.setTimeout(function () {
+                  if (preview.parentNode) { preview.parentNode.removeChild(preview); }
+                  showGridWarning(null);
+                }, 170);
+              }
+            }
+
+            document.addEventListener("mousemove", onMouseMove);
+            document.addEventListener("mouseup", onMouseUp);
+          });
+        }
       }
     }
 
