@@ -109,23 +109,23 @@
         sidePill.classList.add("running");
         sideAddr.textContent = qrInfo.dashboard_url.replace(/^https?:\/\//, "").replace(/\/dashboard$/, "");
       }
-      setText("qr-status-msg", "Server active. QR code and URL are synchronized.");
+      setText("qr-status-msg", "Sunucu aktif. QR kod ve adres senkronize.");
       if (copyBtn) {
         copyBtn.disabled = false;
       }
     } else {
       currentDashboardUrl = null;
-      qrBox.innerHTML = "<span class=\"hint-text\">QR unavailable</span>";
-      setText("connect-url", "Unavailable");
+      qrBox.innerHTML = "<span class=\"hint-text\">QR kullanılamıyor</span>";
+      setText("connect-url", "Kullanılamıyor");
       var sidePill2 = document.getElementById("sidebar-server-pill");
       var sideAddr2 = document.getElementById("sidebar-server-addr");
       if (sidePill2 && sideAddr2) {
         sidePill2.classList.remove("running");
-        sideAddr2.textContent = "LAN: Stopped";
+        sideAddr2.textContent = "LAN: Durduruldu";
       }
       setText(
         "qr-status-msg",
-        (qrInfo && qrInfo.message) || "Start the server on a valid IPv4 interface to generate QR."
+        (qrInfo && qrInfo.message) || "QR kod oluşturmak için sunucuyu geçerli bir IPv4 arayüzünde başlatın."
       );
       if (copyBtn) {
         copyBtn.disabled = true;
@@ -183,7 +183,7 @@
     if (!list || list.length === 0) {
       var empty = document.createElement("p");
       empty.className = "hint-text";
-      empty.textContent = "No pending pairing requests.";
+      empty.textContent = "Bekleyen bağlantı isteği yok.";
       container.appendChild(empty);
       return;
     }
@@ -197,46 +197,28 @@
         meta.className = "list-item-meta";
         meta.innerHTML =
           "<strong>" + escapeHtml(item.device_name) + "</strong>" +
-          "<span>Device ID: <code>" + escapeHtml(item.device_id) + "</code></span>" +
-          "<span>Requested: " + escapeHtml(formatTime(item.created_at)) + "</span>" +
-          "<span>Client: " + escapeHtml(item.remote_hint) + "</span>";
+          "<span>İstek zamanı: " + escapeHtml(formatTime(item.created_at)) + "</span>";
 
         var actions = document.createElement("div");
         actions.className = "list-item-actions";
 
-        var roleSelect = document.createElement("select");
-        roleSelect.className = "select-input";
-        roleSelect.style.minWidth = "150px";
-        roleSelect.innerHTML =
-          "<option value=\"\">Select role...</option>" +
-          "<option value=\"viewer\">Viewer (read-only)</option>" +
-          "<option value=\"controller\">Controller</option>";
-
         var approveBtn = document.createElement("button");
         approveBtn.type = "button";
         approveBtn.className = "btn btn-primary";
-        approveBtn.textContent = "Approve";
-        approveBtn.disabled = true;
-
-        roleSelect.addEventListener("change", function () {
-          approveBtn.disabled = !roleSelect.value;
-        });
+        approveBtn.textContent = "Onayla";
 
         approveBtn.addEventListener("click", async function () {
-          if (!roleSelect.value) {
-            return;
-          }
           approveBtn.disabled = true;
           clearError();
           try {
             await invoke("approve_pairing", {
               requestId: item.request_id,
-              role: roleSelect.value
+              role: "controller"
             });
-            showInfo("Approved '" + item.device_name + "' as " + roleSelect.value + ".");
+            showInfo("'" + item.device_name + "' cihazı onaylandı.");
             await refreshPairingAndDevices(invoke);
           } catch (err) {
-            showError("Approval failed (" + formatError(err) + ").");
+            showError("Onaylama başarısız (" + formatError(err) + ").");
             approveBtn.disabled = false;
           }
         });
@@ -244,21 +226,20 @@
         var rejectBtn = document.createElement("button");
         rejectBtn.type = "button";
         rejectBtn.className = "btn btn-danger";
-        rejectBtn.textContent = "Reject";
+        rejectBtn.textContent = "Reddet";
         rejectBtn.addEventListener("click", async function () {
           rejectBtn.disabled = true;
           clearError();
           try {
             await invoke("reject_pairing", { requestId: item.request_id });
-            showInfo("Rejected pairing request from '" + item.device_name + "'.");
+            showInfo("'" + item.device_name + "' bağlantı isteği reddedildi.");
             await refreshPairingAndDevices(invoke);
           } catch (err) {
-            showError("Rejection failed (" + formatError(err) + ").");
+            showError("Reddetme başarısız (" + formatError(err) + ").");
             rejectBtn.disabled = false;
           }
         });
 
-        actions.appendChild(roleSelect);
         actions.appendChild(approveBtn);
         actions.appendChild(rejectBtn);
 
@@ -309,7 +290,7 @@
     if (!list || list.length === 0) {
       var empty = document.createElement("p");
       empty.className = "hint-text";
-      empty.textContent = "No paired devices yet.";
+      empty.textContent = "Henüz kayıtlı cihaz yok.";
       container.appendChild(empty);
       return;
     }
@@ -319,15 +300,14 @@
         var row = document.createElement("div");
         row.className = "list-item";
 
-        var connText = dev.connected ? "Connected (WS)" : "Offline";
+        var connText = dev.status !== "active"
+          ? "İptal Edildi"
+          : (dev.connected ? "Bağlı" : "Çevrimdışı");
         var meta = document.createElement("div");
         meta.className = "list-item-meta";
         meta.innerHTML =
           "<strong>" + escapeHtml(dev.device_name) + "</strong>" +
-          "<span>ID: <code>" + escapeHtml(dev.id) + "</code> | Role: <code>" +
-          escapeHtml(dev.permission_role) + "</code> | Status: <code>" +
-          escapeHtml(dev.status) + "</code> | " + escapeHtml(connText) + "</span>" +
-          "<span>Last seen: " + escapeHtml(formatTime(dev.last_seen_at)) + "</span>";
+          "<span>" + escapeHtml(connText) + " · Son görülme: " + escapeHtml(formatTime(dev.last_seen_at)) + "</span>";
 
         var actions = document.createElement("div");
         actions.className = "list-item-actions";
@@ -335,22 +315,40 @@
         if (dev.status === "active") {
           var revokeBtn = document.createElement("button");
           revokeBtn.type = "button";
-          revokeBtn.className = "btn btn-danger";
-          revokeBtn.textContent = "Revoke";
+          revokeBtn.className = "btn btn-secondary";
+          revokeBtn.textContent = "Bağlantıyı Kaldır";
           revokeBtn.addEventListener("click", async function () {
             revokeBtn.disabled = true;
             clearError();
             try {
               await invoke("revoke_device", { deviceId: dev.id });
-              showInfo("Revoked device '" + dev.device_name + "'.");
+              showInfo("'" + dev.device_name + "' cihazının bağlantısı kaldırıldı.");
               await refreshPairingAndDevices(invoke);
             } catch (err) {
-              showError("Revoke failed (" + formatError(err) + ").");
+              showError("Bağlantı kaldırma başarısız (" + formatError(err) + ").");
               revokeBtn.disabled = false;
             }
           });
           actions.appendChild(revokeBtn);
         }
+
+        var deleteBtn = document.createElement("button");
+        deleteBtn.type = "button";
+        deleteBtn.className = "btn btn-danger";
+        deleteBtn.textContent = "Tamamen Sil";
+        deleteBtn.addEventListener("click", async function () {
+          deleteBtn.disabled = true;
+          clearError();
+          try {
+            await invoke("delete_device", { deviceId: dev.id });
+            showInfo("'" + dev.device_name + "' cihazı tamamen silindi.");
+            await refreshPairingAndDevices(invoke);
+          } catch (err) {
+            showError("Silme başarısız (" + formatError(err) + ").");
+            deleteBtn.disabled = false;
+          }
+        });
+        actions.appendChild(deleteBtn);
 
         row.appendChild(meta);
         row.appendChild(actions);
@@ -576,45 +574,6 @@
         gpuEl.textContent = "Unavailable";
       }
     }
-
-    renderDesktopProcesses(snap.processes || []);
-  }
-
-  function renderDesktopProcesses(list) {
-    var container = document.getElementById("mon-procs");
-    if (!container) { return; }
-    var sortEl = document.getElementById("proc-sort");
-    var sortMode = sortEl ? sortEl.value : "cpu";
-
-    var sorted = list.slice(0);
-    sorted.sort(function (a, b) {
-      if (sortMode === "ram") {
-        return (b.memory_bytes - a.memory_bytes) || ((b.cpu_percent || -1) - (a.cpu_percent || -1));
-      }
-      var ac = a.cpu_percent !== null && a.cpu_percent !== undefined ? a.cpu_percent : -1;
-      var bc = b.cpu_percent !== null && b.cpu_percent !== undefined ? b.cpu_percent : -1;
-      return (bc - ac) || (b.memory_bytes - a.memory_bytes);
-    });
-
-    var limit = Math.min(sorted.length, 10);
-    if (limit === 0) {
-      container.innerHTML = "<p class=\"hint-text\">No processes available.</p>";
-      return;
-    }
-
-    var html = "";
-    for (var i = 0; i < limit; i++) {
-      var p = sorted[i];
-      var cpuStr = p.cpu_percent !== null && p.cpu_percent !== undefined ? p.cpu_percent.toFixed(1) + "%" : "Sampling...";
-      var ramPct = p.memory_percent !== null && p.memory_percent !== undefined ? p.memory_percent.toFixed(1) + "%" : "N/A";
-      html +=
-        "<div class=\"list-item\" style=\"padding:0.45rem 0.75rem;\">" +
-        "<span><strong>" + escapeHtml(p.name) + "</strong> (PID " + escapeHtml(p.pid) + ")</span>" +
-        "<span>CPU: <code>" + escapeHtml(cpuStr) + "</code> | RAM: <code>" +
-        escapeHtml(p.memory_mb.toFixed(1)) + " MB (" + escapeHtml(ramPct) + ")</code></span>" +
-        "</div>";
-    }
-    container.innerHTML = html;
   }
 
   var lastMonitoringSnapshot = null;
@@ -622,14 +581,6 @@
   var onLiveHistoryTick = null;
 
   function startDesktopMonitoringPoll(invoke) {
-    var sortEl = document.getElementById("proc-sort");
-    if (sortEl) {
-      sortEl.addEventListener("change", function () {
-        if (lastMonitoringSnapshot) {
-          renderDesktopProcesses(lastMonitoringSnapshot.processes || []);
-        }
-      });
-    }
 
     async function poll() {
       try {
@@ -1033,7 +984,7 @@
     if (!listEl) { return; }
     var items = await invoke("list_pending_confirmations");
     if (!items || items.length === 0) {
-      listEl.innerHTML = '<p class="hint-text">No pending dangerous action confirmations.</p>';
+      listEl.innerHTML = '<p class="hint-text">Bekleyen kritik işlem onayı yok.</p>';
       return;
     }
 
@@ -1046,7 +997,7 @@
         '<div class="list-item">' +
           '<div class="list-item-meta">' +
             '<strong>' + escapeHtml(item.action_name) + ' (' + escapeHtml(item.action_type) + ')</strong>' +
-            '<span>Device: <code>' + escapeHtml(item.origin_device_id) + '</code> | Expires in: ' + remSecs + 's</span>' +
+            '<span>Cihaz: <code>' + escapeHtml(item.origin_device_id) + '</code> | Kalan süre: ' + remSecs + ' sn</span>' +
           '</div>' +
           '<div class="list-item-actions">' +
             '<button type="button" class="btn btn-primary btn-confirm-approve" data-exec-id="' + escapeHtml(item.execution_id) + '">Onayla</button>' +

@@ -304,6 +304,21 @@ pub fn revoke_device(
     Ok(revoked)
 }
 
+/// Permanently deletes a paired device from the local database.
+#[tauri::command]
+pub fn delete_device(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Result<bool, IpcError> {
+    let deleted = state.pairing().delete_device(&device_id).map_err(|err| {
+        error!(error = %err, "Failed to delete device");
+        IpcError::from(err)
+    })?;
+    let _ = app.emit("pairing://updated", ());
+    Ok(deleted)
+}
+
 fn now_unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

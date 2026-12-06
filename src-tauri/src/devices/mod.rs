@@ -739,6 +739,38 @@ impl DevicePairingService {
         Ok(revoked)
     }
 
+    /// Permanently deletes a paired device and its credentials, cancelling active WS sessions.
+    pub fn delete_device(&self, device_id: &str) -> AppResult<bool> {
+        let now_ms = utc_now_ms()?;
+        let deleted = self.database.with_connection(|conn| {
+            let ok = devices_repository::delete_device_and_credentials(conn, device_id)?;
+            if ok {
+                devices_repository::insert_audit_log(
+                    conn,
+                    "device.deleted",
+                    "local_admin",
+                    Some(device_id),
+                    "Permanently deleted device and credentials",
+                    now_ms,
+                )?;
+            }
+            Ok(ok)
+        })?;
+
+        if let Ok(mut guard) = self.state.lock() {
+            if let Some(tokens) = guard.active_ws_sessions.remove(device_id) {
+                for tok in tokens {
+                    tok.cancel();
+                }
+            }
+        }
+
+        if deleted {
+            info!(device_id = %device_id, "Deleted device and terminated active WS sessions");
+        }
+        Ok(deleted)
+    }
+
     /// Invalidates all in-memory pending/unclaimed pairing requests during
     /// application shutdown and writes audit log entries.
     pub fn invalidate_pending_on_shutdown(&self) -> usize {

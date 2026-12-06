@@ -111,6 +111,7 @@ pub fn run() -> AppResult<()> {
             app::commands::reject_pairing,
             app::commands::list_paired_devices,
             app::commands::revoke_device,
+            app::commands::delete_device,
             app::commands::get_monitoring_snapshot,
             app::commands::get_monitoring_history,
             app::commands::list_monitoring_history_sources,

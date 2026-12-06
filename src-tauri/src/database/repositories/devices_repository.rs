@@ -160,6 +160,30 @@ pub fn revoke_device_and_credentials(
     Ok(updated > 0)
 }
 
+pub fn delete_device_and_credentials(
+    conn: &mut Connection,
+    device_id: &str,
+) -> AppResult<bool> {
+    let tx = conn
+        .transaction()
+        .map_err(|err| AppError::Database(format!("failed to start delete device tx: {err}")))?;
+
+    tx.execute(
+        "DELETE FROM device_credentials WHERE device_id = ?1",
+        params![device_id],
+    )
+    .map_err(|err| AppError::Database(format!("failed to delete device credentials: {err}")))?;
+
+    let deleted = tx
+        .execute("DELETE FROM devices WHERE id = ?1", params![device_id])
+        .map_err(|err| AppError::Database(format!("failed to delete device: {err}")))?;
+
+    tx.commit()
+        .map_err(|err| AppError::Database(format!("failed to commit delete device tx: {err}")))?;
+
+    Ok(deleted > 0)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn record_pairing_request(
     conn: &Connection,

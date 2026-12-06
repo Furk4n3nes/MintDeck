@@ -205,19 +205,19 @@
       <div id="view-devices" class="view-panel">
 
         <section id="section-connect" class="card" aria-labelledby="connect-heading">
-          <h2 id="connect-heading">Connect a Device (QR Code &amp; Manual URL)</h2>
+          <h2 id="connect-heading">Cihaz Bağla (QR Kod &amp; Manuel Adres)</h2>
           <div class="connect-layout">
             <div id="qr-container" class="qr-box">
-              <span class="hint-text">Waiting for server...</span>
+              <span class="hint-text">Sunucu bekleniyor...</span>
             </div>
             <div class="connect-details">
               <p class="hint-text">
-                Scan this QR code with your phone or tablet, or enter the address below manually in your browser.
-                QR code contains only the dashboard URL (never tokens or secrets).
+                Telefon veya tabletinizle bu QR kodu okutun ya da aşağıdaki adresi tarayıcınıza manuel olarak girin.
+                QR kod yalnızca kontrol paneli adresini içerir (jeton veya gizli anahtar içermez).
               </p>
               <div class="url-row">
-                <code id="connect-url" class="url-box selectable">Unavailable</code>
-                <button type="button" id="btn-copy-url" class="btn btn-primary" disabled>Copy URL</button>
+                <code id="connect-url" class="url-box selectable">Kullanılamıyor</code>
+                <button type="button" id="btn-copy-url" class="btn btn-primary" disabled>Adresi Kopyala</button>
               </div>
               <p id="qr-status-msg" class="hint-text"></p>
             </div>
@@ -226,28 +226,28 @@
 
         <section id="section-confirmations" class="card" aria-labelledby="confirm-heading">
           <div class="card-header-row">
-            <h2 id="confirm-heading">Pending Dangerous Action Confirmations</h2>
-            <button type="button" id="btn-refresh-confirmations" class="btn btn-secondary">Refresh</button>
+            <h2 id="confirm-heading">Bekleyen Kritik İşlem Onayları</h2>
+            <button type="button" id="btn-refresh-confirmations" class="btn btn-secondary">Yenile</button>
           </div>
           <div id="pending-confirmations-list" class="list-container">
-            <p class="hint-text">No pending dangerous action confirmations.</p>
+            <p class="hint-text">Bekleyen kritik işlem onayı yok.</p>
           </div>
         </section>
 
         <section id="section-pairing" class="card" aria-labelledby="pairing-heading">
           <div class="card-header-row">
-            <h2 id="pairing-heading">Pending Pairing Requests</h2>
-            <button type="button" id="btn-refresh-pairing" class="btn btn-secondary">Refresh</button>
+            <h2 id="pairing-heading">Bekleyen Bağlantı İstekleri</h2>
+            <button type="button" id="btn-refresh-pairing" class="btn btn-secondary">Yenile</button>
           </div>
           <div id="pending-pairings-list" class="list-container">
-            <p class="hint-text">No pending pairing requests.</p>
+            <p class="hint-text">Bekleyen bağlantı isteği yok.</p>
           </div>
         </section>
 
         <section id="section-devices" class="card" aria-labelledby="devices-heading">
-          <h2 id="devices-heading">Paired Devices</h2>
+          <h2 id="devices-heading">Kayıtlı Cihazlar</h2>
           <div id="paired-devices-list" class="list-container">
-            <p class="hint-text">No paired devices yet.</p>
+            <p class="hint-text">Henüz kayıtlı cihaz yok.</p>
           </div>
         </section>
       </div>
@@ -469,13 +469,6 @@
         <section id="section-monitoring" class="card" aria-labelledby="mon-heading">
           <div class="card-header-row">
             <h2 id="mon-heading">Live System Monitoring</h2>
-            <div class="list-item-actions">
-              <label for="proc-sort" class="control-label">Processes:</label>
-              <select id="proc-sort" class="select-input" style="min-width: 140px;">
-                <option value="cpu" selected>Sort by CPU %</option>
-                <option value="ram">Sort by RAM</option>
-              </select>
-            </div>
           </div>
           <dl class="kv-grid">
             <dt>Collector Status</dt>
@@ -491,12 +484,6 @@
             <dt>GPUs</dt>
             <dd id="mon-gpu">—</dd>
           </dl>
-          <div class="control-row" style="display:block;">
-            <div class="control-label" style="margin-bottom:0.4rem;">Top Processes</div>
-            <div id="mon-procs" class="list-container">
-              <p class="hint-text">Sampling processes...</p>
-            </div>
-          </div>
         </section>
 
         <section id="section-history" class="card" aria-labelledby="history-heading">
