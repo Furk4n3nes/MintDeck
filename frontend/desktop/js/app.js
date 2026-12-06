@@ -47,7 +47,8 @@
   }
 
   function applyTheme(theme) {
-    document.body.className = theme === "light" ? "theme-light" : "theme-dark";
+    document.body.classList.remove("theme-light", "theme-dark");
+    document.body.classList.add(theme === "light" ? "theme-light" : "theme-dark");
   }
 
   function formatError(err) {
@@ -102,6 +103,12 @@
       currentDashboardUrl = qrInfo.dashboard_url;
       qrBox.innerHTML = qrInfo.qr_svg;
       setText("connect-url", qrInfo.dashboard_url);
+      var sidePill = document.getElementById("sidebar-server-pill");
+      var sideAddr = document.getElementById("sidebar-server-addr");
+      if (sidePill && sideAddr) {
+        sidePill.classList.add("running");
+        sideAddr.textContent = qrInfo.dashboard_url.replace(/^https?:\/\//, "").replace(/\/dashboard$/, "");
+      }
       setText("qr-status-msg", "Server active. QR code and URL are synchronized.");
       if (copyBtn) {
         copyBtn.disabled = false;
@@ -110,6 +117,12 @@
       currentDashboardUrl = null;
       qrBox.innerHTML = "<span class=\"hint-text\">QR unavailable</span>";
       setText("connect-url", "Unavailable");
+      var sidePill2 = document.getElementById("sidebar-server-pill");
+      var sideAddr2 = document.getElementById("sidebar-server-addr");
+      if (sidePill2 && sideAddr2) {
+        sidePill2.classList.remove("running");
+        sideAddr2.textContent = "LAN: Stopped";
+      }
       setText(
         "qr-status-msg",
         (qrInfo && qrInfo.message) || "Start the server on a valid IPv4 interface to generate QR."
@@ -428,6 +441,12 @@
     var qrInfo = results[5];
     var pending = results[6];
     var paired = results[7];
+
+    var welcomeEl = document.getElementById("sidebar-welcome");
+    if (welcomeEl) {
+      var displayName = settings && settings.user_display_name ? String(settings.user_display_name).trim() : "";
+      welcomeEl.textContent = displayName ? ("Hoşgeldiniz, " + displayName) : "Hoşgeldiniz";
+    }
 
     setText("app-title", info.name);
     setText("app-phase", info.phase);
@@ -1939,6 +1958,453 @@
 
     populatePresetOptions("audio");
     refreshDashboardsList();
+    wireAuditLogsSection(invoke);
+    wireSidebarNavigation();
+    wireOnboardingAndWindowControls(invoke);
+  }
+
+  function wireOnboardingAndWindowControls(invoke) {
+    var onbScreen = document.getElementById("onboarding-screen");
+    var mainShell = document.getElementById("main-app-shell");
+    var step1 = document.getElementById("onboarding-step-1");
+    var step2 = document.getElementById("onboarding-step-2");
+    var step3 = document.getElementById("onboarding-step-3");
+    var onbForm = document.getElementById("onboarding-form");
+    var onbUser = document.getElementById("onboarding-username");
+    var onbAuto = document.getElementById("onboarding-autostart");
+    var onbErr = document.getElementById("onboarding-error");
+    var onbIntro = document.getElementById("onboarding-intro");
+    var onbPollTimer = null;
+    var introTimers = [];
+    var glowTimers = [];
+
+    function stopAmbientGlowLoop() {
+      for (var g = 0; g < glowTimers.length; g++) {
+        window.clearTimeout(glowTimers[g]);
+      }
+      glowTimers = [];
+    }
+
+    function startAmbientGlowLoop(containerEl) {
+      stopAmbientGlowLoop();
+      var root = containerEl || onbScreen;
+      if (!root || root.classList.contains("hidden")) { return; }
+      var blobs = root.querySelectorAll(".ambient-glow");
+      if (!blobs || blobs.length === 0) { return; }
+
+      function cycleBlob(blob, initialDelay) {
+        var t1 = window.setTimeout(function () {
+          if (!root || root.classList.contains("hidden")) { return; }
+          blob.style.opacity = "0";
+          var t2 = window.setTimeout(function () {
+            if (!root || root.classList.contains("hidden")) { return; }
+            var size = 180 + Math.floor(Math.random() * 120);
+            blob.style.width = size + "px";
+            blob.style.height = size + "px";
+            blob.style.left = (5 + Math.random() * 85).toFixed(1) + "%";
+            blob.style.top = (5 + Math.random() * 85).toFixed(1) + "%";
+            var dx = Math.round((Math.random() - 0.5) * 44);
+            var dy = Math.round((Math.random() - 0.5) * 44);
+            var sc = (0.95 + Math.random() * 0.25).toFixed(2);
+            blob.style.opacity = (0.45 + Math.random() * 0.25).toFixed(2);
+            blob.style.transform = "translate(calc(-50% + " + dx + "px), calc(-50% + " + dy + "px)) scale(" + sc + ")";
+            cycleBlob(blob, 4200 + Math.floor(Math.random() * 2800));
+          }, 2500);
+          glowTimers.push(t2);
+        }, initialDelay);
+        glowTimers.push(t1);
+      }
+
+      for (var i = 0; i < blobs.length; i++) {
+        (function (b, idx) {
+          b.style.left = (10 + Math.random() * 80).toFixed(1) + "%";
+          b.style.top = (10 + Math.random() * 80).toFixed(1) + "%";
+          b.style.opacity = (0.45 + Math.random() * 0.2).toFixed(2);
+          cycleBlob(b, 1500 + idx * 1400);
+        })(blobs[i], i);
+      }
+    }
+
+    function clearIntroTimers() {
+      for (var i = 0; i < introTimers.length; i++) {
+        window.clearTimeout(introTimers[i]);
+      }
+      introTimers = [];
+    }
+
+    function runOnboardingIntro() {
+      clearIntroTimers();
+      var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (reduced || !onbIntro || !step1) {
+        if (onbIntro) { onbIntro.classList.add("hidden"); }
+        if (step1) {
+          step1.classList.remove("intro-pending");
+          step1.classList.remove("step1-droplet-reveal");
+        }
+        if (onbUser) { onbUser.focus(); }
+        return;
+      }
+
+      step1.classList.remove("step1-droplet-reveal");
+      step1.classList.add("intro-pending");
+      onbIntro.classList.remove("hidden", "stage-spinner", "stage-ripple");
+
+      introTimers.push(window.setTimeout(function () {
+        onbIntro.classList.add("stage-spinner");
+      }, 2500));
+
+      introTimers.push(window.setTimeout(function () {
+        onbIntro.classList.remove("stage-spinner");
+        onbIntro.classList.add("stage-ripple");
+        window.requestAnimationFrame(function () {
+          step1.classList.remove("intro-pending");
+          step1.classList.add("step1-droplet-reveal");
+        });
+      }, 4300));
+
+      introTimers.push(window.setTimeout(function () {
+        onbIntro.classList.add("hidden");
+        if (onbUser) { onbUser.focus(); }
+      }, 5320));
+    }
+
+    var btnOnbClose = document.getElementById("btn-onboarding-close");
+    if (btnOnbClose) {
+      btnOnbClose.addEventListener("click", function () {
+        clearIntroTimers();
+        if (onbPollTimer) { window.clearInterval(onbPollTimer); onbPollTimer = null; }
+        invoke("close_app_window").catch(function () {});
+      });
+    }
+
+    var btnWinMin = document.getElementById("btn-win-min");
+    if (btnWinMin) {
+      btnWinMin.addEventListener("click", function () {
+        invoke("minimize_app_window").catch(function () {});
+      });
+    }
+
+    var btnWinClose = document.getElementById("btn-win-close");
+    if (btnWinClose) {
+      btnWinClose.addEventListener("click", function () {
+        invoke("close_app_window").catch(function () {});
+      });
+    }
+
+    function showOnboardingStep(num) {
+      if (step1) { step1.classList.toggle("hidden", num !== 1); }
+      if (step2) { step2.classList.toggle("hidden", num !== 2); }
+      if (step3) { step3.classList.toggle("hidden", num !== 3); }
+      if (onbPollTimer) {
+        window.clearInterval(onbPollTimer);
+        onbPollTimer = null;
+      }
+      if (num === 2) {
+        loadOnboardingQr();
+      } else if (num === 3) {
+        refreshOnboardingDevices();
+        onbPollTimer = window.setInterval(refreshOnboardingDevices, 2000);
+      }
+    }
+
+    async function loadOnboardingQr(attempt) {
+      var qrBox = document.getElementById("onboarding-qr-box");
+      var linkText = document.getElementById("onboarding-link-text");
+      var tries = attempt || 0;
+      try {
+        var qrInfo = await invoke("get_connection_qr");
+        var svg = qrInfo && (qrInfo.qr_svg || qrInfo.svg_markup);
+        if (qrBox && svg) {
+          qrBox.innerHTML = svg;
+          if (linkText) {
+            linkText.textContent = (qrInfo && qrInfo.dashboard_url) ? qrInfo.dashboard_url : "Unavailable";
+          }
+          return;
+        }
+        if (tries < 6) {
+          window.setTimeout(function () { loadOnboardingQr(tries + 1); }, 500);
+          return;
+        }
+        if (qrBox) {
+          qrBox.innerHTML = '<span class="hint-text">' + escapeHtml((qrInfo && qrInfo.message) || "QR oluşturulamadı.") + '</span>';
+        }
+        if (linkText) {
+          linkText.textContent = (qrInfo && qrInfo.dashboard_url) ? qrInfo.dashboard_url : "Unavailable";
+        }
+      } catch (err) {
+        if (tries < 6) {
+          window.setTimeout(function () { loadOnboardingQr(tries + 1); }, 500);
+          return;
+        }
+        if (qrBox) { qrBox.innerHTML = '<span class="hint-text">QR yüklenemedi.</span>'; }
+        if (linkText) { linkText.textContent = "Unavailable"; }
+      }
+    }
+
+    var linkBox = document.getElementById("onboarding-link-box");
+    if (linkBox) {
+      linkBox.addEventListener("click", function () {
+        var linkText = document.getElementById("onboarding-link-text");
+        var hint = document.getElementById("onboarding-copy-hint");
+        var url = linkText ? linkText.textContent : "";
+        if (!url || url === "Unavailable") { return; }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(url).then(function () {
+            if (hint) {
+              hint.textContent = "Kopyalandı ✓";
+              window.setTimeout(function () { hint.textContent = ""; }, 1800);
+            }
+          }).catch(function () {});
+        }
+      });
+    }
+
+    async function refreshOnboardingDevices() {
+      var listEl = document.getElementById("onboarding-devices-list");
+      if (!listEl) { return; }
+      try {
+        var pending = await invoke("list_pending_pairings");
+        var paired = await invoke("list_paired_devices");
+        var html = [];
+        if (pending && pending.length > 0) {
+          for (var i = 0; i < pending.length; i++) {
+            var p = pending[i];
+            html.push(
+              '<div class="onboarding-dev-row">' +
+                '<div class="onboarding-dev-info">' +
+                  '<span class="onboarding-dev-name">' + escapeHtml(p.device_name || p.device_id) + '</span>' +
+                  '<span class="onboarding-dev-meta">Onay bekliyor</span>' +
+                '</div>' +
+                '<div class="onboarding-dev-actions">' +
+                  '<button type="button" class="onb-circle-btn onb-circle-ok onb-approve-btn" data-req-id="' + escapeHtml(p.request_id) + '" title="Onayla">✓</button>' +
+                  '<button type="button" class="onb-circle-btn onb-circle-err onb-reject-btn" data-req-id="' + escapeHtml(p.request_id) + '" title="Reddet">✕</button>' +
+                '</div>' +
+              '</div>'
+            );
+          }
+        }
+        if (paired && paired.length > 0) {
+          for (var j = 0; j < paired.length; j++) {
+            var d = paired[j];
+            html.push(
+              '<div class="onboarding-dev-row">' +
+                '<div class="onboarding-dev-info">' +
+                  '<span class="onboarding-dev-name">' + escapeHtml(d.device_name || d.id) + '</span>' +
+                  '<span class="onboarding-dev-meta">' + escapeHtml(d.permission_role) + (d.connected ? ' · Bağlı' : '') + '</span>' +
+                '</div>' +
+                '<div class="onboarding-dev-actions">' +
+                  '<button type="button" class="onb-circle-btn onb-circle-err onb-revoke-btn" data-dev-id="' + escapeHtml(d.id) + '" title="Kaldır">✕</button>' +
+                '</div>' +
+              '</div>'
+            );
+          }
+        }
+        if (html.length === 0) {
+          listEl.innerHTML = '<p class="hint-text">Bağlanan cihaz bekleniyor...</p>';
+          return;
+        }
+        listEl.innerHTML = html.join("");
+
+        var appBtns = listEl.querySelectorAll(".onb-approve-btn");
+        for (var a = 0; a < appBtns.length; a++) {
+          appBtns[a].addEventListener("click", async function () {
+            var rid = this.getAttribute("data-req-id");
+            await invoke("approve_pairing", { requestId: rid, role: "controller" }).catch(function () {});
+            refreshOnboardingDevices();
+          });
+        }
+        var rejBtns = listEl.querySelectorAll(".onb-reject-btn");
+        for (var r = 0; r < rejBtns.length; r++) {
+          rejBtns[r].addEventListener("click", async function () {
+            var rid = this.getAttribute("data-req-id");
+            await invoke("reject_pairing", { requestId: rid }).catch(function () {});
+            refreshOnboardingDevices();
+          });
+        }
+        var revBtns = listEl.querySelectorAll(".onb-revoke-btn");
+        for (var v = 0; v < revBtns.length; v++) {
+          revBtns[v].addEventListener("click", async function () {
+            var did = this.getAttribute("data-dev-id");
+            await invoke("revoke_device", { deviceId: did }).catch(function () {});
+            refreshOnboardingDevices();
+          });
+        }
+      } catch (err) {
+        listEl.innerHTML = '<p class="hint-text">Bağlanan cihaz bekleniyor...</p>';
+      }
+    }
+
+    function enterMainApp() {
+      stopAmbientGlowLoop();
+      if (onbPollTimer) { window.clearInterval(onbPollTimer); onbPollTimer = null; }
+      if (onbScreen) { onbScreen.classList.add("hidden"); }
+      if (mainShell) { mainShell.classList.remove("hidden"); }
+      invoke("set_onboarding_window_mode", { onboarding: false }).then(function () {
+        window.dispatchEvent(new Event("resize"));
+      }).catch(function () {});
+    }
+
+    if (onbForm) {
+      onbForm.addEventListener("submit", async function (ev) {
+        ev.preventDefault();
+        var name = onbUser ? onbUser.value.trim() : "";
+        if (!name) {
+          if (onbErr) {
+            onbErr.textContent = "Lütfen devam etmek için kullanıcı adınızı yazın.";
+            onbErr.classList.remove("hidden");
+          }
+          if (onbUser) { onbUser.focus(); }
+          return;
+        }
+        if (onbErr) { onbErr.classList.add("hidden"); }
+        try {
+          await invoke("save_onboarding_step1", {
+            userName: name,
+            autostart: !!(onbAuto && onbAuto.checked)
+          });
+          showOnboardingStep(2);
+        } catch (err) {
+          if (onbErr) {
+            onbErr.textContent = formatError(err);
+            onbErr.classList.remove("hidden");
+          }
+        }
+      });
+    }
+
+    var btnStep2Next = document.getElementById("onboarding-step2-next");
+    if (btnStep2Next) {
+      btnStep2Next.addEventListener("click", function () {
+        showOnboardingStep(3);
+      });
+    }
+
+    var btnFinish = document.getElementById("onboarding-finish-btn");
+    if (btnFinish) {
+      btnFinish.addEventListener("click", async function () {
+        await invoke("complete_onboarding").catch(function () {});
+        enterMainApp();
+      });
+    }
+
+    (async function () {
+      try {
+        var cfg = await invoke("get_settings");
+        if (cfg && cfg.onboarding_completed === false) {
+          if (mainShell) { mainShell.classList.add("hidden"); }
+          if (onbScreen) { onbScreen.classList.remove("hidden"); }
+          showOnboardingStep(1);
+          await invoke("set_onboarding_window_mode", { onboarding: true }).catch(function () {});
+          document.body.classList.remove("app-booting");
+          startAmbientGlowLoop();
+          runOnboardingIntro();
+        } else {
+          if (onbScreen) { onbScreen.classList.add("hidden"); }
+          if (mainShell) { mainShell.classList.remove("hidden"); }
+          await invoke("set_onboarding_window_mode", { onboarding: false }).catch(function () {});
+          document.body.classList.remove("app-booting");
+          startAmbientGlowLoop(mainShell);
+          window.dispatchEvent(new Event("resize"));
+        }
+      } catch (err) {
+        if (onbScreen) { onbScreen.classList.add("hidden"); }
+        if (mainShell) { mainShell.classList.remove("hidden"); }
+      } finally {
+        document.body.classList.remove("app-booting");
+      }
+    })();
+  }
+
+  function wireSidebarNavigation() {
+    var navBtns = document.querySelectorAll(".sidebar-nav .nav-item");
+    var panels = document.querySelectorAll(".view-panel");
+    var brandCard = document.getElementById("sidebar-brand-card");
+    var guideBtns = document.querySelectorAll("[data-guide-target]");
+
+    function activateView(target) {
+      for (var j = 0; j < navBtns.length; j++) {
+        navBtns[j].classList.toggle("active", navBtns[j].getAttribute("data-view") === target);
+      }
+      for (var k = 0; k < panels.length; k++) {
+        panels[k].classList.toggle("active", panels[k].id === "view-" + target);
+      }
+      if (target === "overview") {
+        window.dispatchEvent(new Event("resize"));
+      }
+    }
+
+    for (var i = 0; i < navBtns.length; i++) {
+      navBtns[i].addEventListener("click", function () {
+        activateView(this.getAttribute("data-view"));
+      });
+    }
+
+    if (brandCard) {
+      brandCard.addEventListener("click", function () {
+        activateView("guide");
+      });
+    }
+
+    for (var g = 0; g < guideBtns.length; g++) {
+      guideBtns[g].addEventListener("click", function () {
+        activateView(this.getAttribute("data-guide-target"));
+      });
+    }
+  }
+
+  function wireAuditLogsSection(invoke) {
+    var listEl = document.getElementById("audit-logs-list");
+    var filterEl = document.getElementById("audit-filter");
+    var refreshBtn = document.getElementById("btn-audit-refresh");
+    var cachedLogs = [];
+
+    function renderAuditLogs() {
+      if (!listEl) { return; }
+      var filter = filterEl ? filterEl.value : "all";
+      var filtered = [];
+      for (var i = 0; i < cachedLogs.length; i++) {
+        var row = cachedLogs[i];
+        if (filter === "action" && row.source !== "action") { continue; }
+        if (filter === "audit" && row.source !== "audit") { continue; }
+        if (filter === "success" && row.status !== "success") { continue; }
+        if (filter === "denied" && row.status !== "denied" && row.status !== "rejected" && row.status !== "cancelled" && row.status !== "timeout" && row.status !== "failed") { continue; }
+        filtered.push(row);
+      }
+      if (filtered.length === 0) {
+        listEl.innerHTML = '<p class="hint-text">Kayıt bulunamadı.</p>';
+        return;
+      }
+      var html = [];
+      for (var j = 0; j < filtered.length; j++) {
+        var r = filtered[j];
+        var ts = new Date(r.timestamp_ms).toLocaleTimeString();
+        html.push(
+          '<div class="list-item" style="padding:0.45rem 0.65rem;margin-bottom:4px;">' +
+            '<span><strong>[' + escapeHtml(r.source) + ']</strong> ' + escapeHtml(r.event_or_action) + ' · <em>' + escapeHtml(r.device_name) + '</em></span>' +
+            '<span class="hint-text">' + escapeHtml(r.status) + ' · ' + escapeHtml(ts) + (r.details ? (' · ' + escapeHtml(r.details)) : '') + '</span>' +
+          '</div>'
+        );
+      }
+      listEl.innerHTML = html.join("");
+    }
+
+    async function refreshAuditLogs() {
+      if (!listEl) { return; }
+      try {
+        cachedLogs = await invoke("list_recent_audit_logs", { limit: 50 });
+        renderAuditLogs();
+      } catch (err) {
+        listEl.innerHTML = '<p class="hint-text">Loglar yüklenemedi.</p>';
+      }
+    }
+
+    if (filterEl) {
+      filterEl.addEventListener("change", renderAuditLogs);
+    }
+    if (refreshBtn) {
+      refreshBtn.addEventListener("click", refreshAuditLogs);
+    }
+    refreshAuditLogs();
   }
 
   function wireControls(invoke) {

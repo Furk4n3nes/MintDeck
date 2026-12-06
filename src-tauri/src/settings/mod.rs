@@ -22,6 +22,9 @@ const KEY_THEME: &str = "application_theme";
 const KEY_SERVER_PORT: &str = "server_port";
 const KEY_NETWORK_INTERFACE: &str = "network_interface";
 const KEY_MONITORING_ENABLED: &str = "monitoring_enabled";
+const KEY_ONBOARDING_COMPLETED: &str = "onboarding_completed";
+const KEY_USER_DISPLAY_NAME: &str = "user_display_name";
+const KEY_AUTOSTART_ENABLED: &str = "autostart_enabled";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppSettings {
@@ -30,6 +33,9 @@ pub struct AppSettings {
     pub server_port: u16,
     pub network_interface: String,
     pub monitoring_enabled: bool,
+    pub onboarding_completed: bool,
+    pub user_display_name: String,
+    pub autostart_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -40,6 +46,9 @@ impl Default for AppSettings {
             server_port: DEFAULT_SERVER_PORT,
             network_interface: DEFAULT_NETWORK_INTERFACE.to_string(),
             monitoring_enabled: DEFAULT_MONITORING_ENABLED,
+            onboarding_completed: false,
+            user_display_name: String::new(),
+            autostart_enabled: false,
         }
     }
 }
@@ -177,16 +186,84 @@ pub fn load_or_initialize(db: &Database) -> AppResult<AppSettings> {
         None => defaults.monitoring_enabled,
     };
 
+    let onboarding_completed = rows
+        .get(KEY_ONBOARDING_COMPLETED)
+        .map(|r| r.value == "1" || r.value.eq_ignore_ascii_case("true"))
+        .unwrap_or(defaults.onboarding_completed);
+
+    let user_display_name = rows
+        .get(KEY_USER_DISPLAY_NAME)
+        .map(|r| r.value.clone())
+        .unwrap_or(defaults.user_display_name);
+
+    let autostart_enabled = rows
+        .get(KEY_AUTOSTART_ENABLED)
+        .map(|r| r.value == "1" || r.value.eq_ignore_ascii_case("true"))
+        .unwrap_or(defaults.autostart_enabled);
+
     let settings = AppSettings {
         application_language,
         application_theme,
         server_port,
         network_interface,
         monitoring_enabled,
+        onboarding_completed,
+        user_display_name,
+        autostart_enabled,
     };
 
     settings.validate()?;
     Ok(settings)
+}
+
+/// Persists onboarding step 1 (`user_display_name`, `autostart_enabled`, `onboarding_completed = true`).
+pub fn persist_onboarding_step1(db: &Database, user_name: &str, autostart: bool) -> AppResult<()> {
+    let trimmed = user_name.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 || trimmed.chars().any(|c| c.is_control()) {
+        return Err(AppError::Validation(
+            "Kullanıcı adı 1..=64 karakter olmalıdır".to_string(),
+        ));
+    }
+    let now_ms = utc_now_ms()?;
+    let auto_str = if autostart { "true" } else { "false" };
+    db.with_connection(|conn| {
+        settings_repository::upsert(
+            conn,
+            &SettingRecord {
+                key: KEY_USER_DISPLAY_NAME.to_string(),
+                value: trimmed.to_string(),
+                value_type: "string".to_string(),
+                updated_at: now_ms,
+            },
+        )?;
+        settings_repository::upsert(
+            conn,
+            &SettingRecord {
+                key: KEY_AUTOSTART_ENABLED.to_string(),
+                value: auto_str.to_string(),
+                value_type: "boolean".to_string(),
+                updated_at: now_ms,
+            },
+        )?;
+        Ok(())
+    })
+}
+
+/// Marks onboarding as completed in `app_settings`.
+pub fn persist_onboarding_completed(db: &Database) -> AppResult<()> {
+    let now_ms = utc_now_ms()?;
+    db.with_connection(|conn| {
+        settings_repository::upsert(
+            conn,
+            &SettingRecord {
+                key: KEY_ONBOARDING_COMPLETED.to_string(),
+                value: "true".to_string(),
+                value_type: "boolean".to_string(),
+                updated_at: now_ms,
+            },
+        )?;
+        Ok(())
+    })
 }
 
 /// Validates and persists a new `network_interface` setting (`"auto"` or a

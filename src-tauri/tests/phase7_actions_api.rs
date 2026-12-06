@@ -600,3 +600,55 @@ async fn dashboard_mutation_broadcasts_live_update_to_connected_ws_clients() {
     manager.stop().await;
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn http_responses_include_mandatory_security_headers() {
+    let dir = std::env::temp_dir().join("mintdeck_p10_sec_headers");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join(DATABASE_FILE_NAME);
+    let db = Arc::new(Database::initialize_at(db_path).unwrap());
+    let manager = ServerManager::with_all_services(
+        0,
+        "lo-test".to_string(),
+        ServerLimits::default(),
+        None,
+        None,
+        Some(db),
+    );
+    let snap = manager
+        .start_on_address(Ipv4Addr::LOCALHOST, 0, "lo-test", "lo-test")
+        .await
+        .unwrap();
+    let port: u16 = snap
+        .dashboard_url
+        .as_deref()
+        .unwrap()
+        .strip_prefix("http://127.0.0.1:")
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let mut stream =
+        TcpStream::connect(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)))
+            .await
+            .unwrap();
+    let req = format!(
+        "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let text = String::from_utf8_lossy(&raw).to_ascii_lowercase();
+
+    assert!(text.contains("x-content-type-options: nosniff"), "{text}");
+    assert!(text.contains("x-frame-options: deny"), "{text}");
+    assert!(text.contains("referrer-policy: no-referrer"), "{text}");
+    assert!(text.contains("cache-control: no-store"), "{text}");
+
+    manager.stop().await;
+    let _ = fs::remove_dir_all(&dir);
+}

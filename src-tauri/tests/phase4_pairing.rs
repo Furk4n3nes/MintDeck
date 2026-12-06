@@ -397,3 +397,34 @@ async fn rejected_expired_and_shutdown_invalidated_pairing_requests_cannot_be_cl
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn duplicate_pending_pairing_request_reuses_existing_entry_and_refreshes_ttl() {
+    let dir = std::env::temp_dir().join("mintdeck_p4_dedup");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let db_path = dir.join(DATABASE_FILE_NAME);
+    let db = Arc::new(Database::initialize_at(db_path.clone()).expect("db init"));
+    let pepper = HostPepper::load_or_create_at(&pepper_path_for_db(&db_path)).expect("pepper");
+    let pairing = DevicePairingService::new(Arc::clone(&db), pepper).expect("pairing");
+
+    let first = pairing
+        .create_pairing_request("dev_dedup_01", "Phone", "secret_first_0123456789", "ua-1")
+        .expect("first");
+    let second = pairing
+        .create_pairing_request("dev_dedup_01", "Phone", "secret_second_0123456789", "ua-1")
+        .expect("second");
+
+    assert_eq!(first.request_id, second.request_id);
+    assert_eq!(pairing.list_pending_pairings().expect("pending").len(), 1);
+
+    pairing
+        .approve_pairing(&first.request_id, RemoteRole::Controller)
+        .expect("approve");
+    let claimed = pairing
+        .claim_pairing(&first.request_id, "secret_second_0123456789")
+        .expect("claim with refreshed secret");
+    assert_eq!(claimed.role, RemoteRole::Controller);
+
+    let _ = fs::remove_dir_all(&dir);
+}

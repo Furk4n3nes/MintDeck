@@ -498,6 +498,7 @@
       "use strict";
 
       var STORAGE_DEVICE_ID = "mintdeck_device_id";
+      var STORAGE_CLIENT_ID = "mintdeck_client_id";
       var STORAGE_TOKEN = "mintdeck_device_token";
       var STORAGE_ROLE = "mintdeck_device_role";
 
@@ -648,6 +649,7 @@
 
         postJson("/api/v1/pairing/request", {
           device_id: deviceId,
+          client_id: deviceId,
           device_name: detectDeviceName(),
           claim_secret: pendingClaimSecret
         }, function (status, data) {
@@ -1910,11 +1912,12 @@
             execution_id: pendingExecutionId
           }));
         });
-        deviceId = safeGetStorage(STORAGE_DEVICE_ID);
+        deviceId = safeGetStorage(STORAGE_CLIENT_ID) || safeGetStorage(STORAGE_DEVICE_ID);
         if (!deviceId) {
           deviceId = "dev_" + generateRandomHex(8);
-          safeSetStorage(STORAGE_DEVICE_ID, deviceId);
         }
+        safeSetStorage(STORAGE_CLIENT_ID, deviceId);
+        safeSetStorage(STORAGE_DEVICE_ID, deviceId);
         setText("dev-id", deviceId);
 
         bindClick("btn-pair-retry", startPairing);
@@ -1942,10 +1945,26 @@
         deviceToken = safeGetStorage(STORAGE_TOKEN);
         if (deviceToken) {
           assignedRole = safeGetStorage(STORAGE_ROLE) || "viewer";
-          setText("pair-status", "Restored saved credential", "status-ok");
+          setText("pair-status", "Oturum doğrulanıyor...", "status-warn");
           setText("pair-role", assignedRole);
-          connectWs();
-          loadMobileDeckViaRest();
+          getJsonWithBearer("/api/v1/auth/me", function (st, body) {
+            if (st === 200 && body && body.device_id) {
+              assignedRole = body.role || assignedRole;
+              safeSetStorage(STORAGE_ROLE, assignedRole);
+              setText("pair-status", "Paired", "status-ok");
+              setText("pair-role", assignedRole, "status-ok");
+              connectWs();
+              loadMobileDeckViaRest();
+            } else if (st === 401 || st === 403) {
+              safeRemoveStorage(STORAGE_TOKEN);
+              deviceToken = null;
+              setText("pair-status", "Cihaz erişimi kaldırıldı; yeniden eşleştiriliyor...", "status-err");
+              startPairing();
+            } else {
+              connectWs();
+              loadMobileDeckViaRest();
+            }
+          });
         } else {
           startPairing();
         }

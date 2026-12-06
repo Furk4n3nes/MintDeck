@@ -143,6 +143,8 @@ struct HealthResponse {
 #[derive(Debug, Deserialize)]
 struct PairingRequestPayload {
     device_id: String,
+    #[serde(default)]
+    client_id: Option<String>,
     device_name: String,
     claim_secret: String,
 }
@@ -192,11 +194,34 @@ pub fn build_router(state: Arc<HttpServerState>) -> Router {
         .fallback(not_found_handler)
         .layer(RequestBodyLimitLayer::new(MAX_HTTP_BODY_BYTES))
         .layer(middleware::from_fn(request_timeout_middleware))
+        .layer(middleware::from_fn(security_headers_middleware))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             validate_host_header,
         ))
         .with_state(state)
+}
+
+async fn security_headers_middleware(request: Request, next: Next) -> Response {
+    let is_api = request.uri().path().starts_with("/api/");
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    if is_api {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
 }
 
 async fn validate_host_header(
@@ -310,8 +335,15 @@ async fn pairing_request_handler(
         .take(80)
         .collect::<String>();
 
+    let effective_device_id = payload
+        .client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&payload.device_id);
+
     match pairing.create_pairing_request(
-        &payload.device_id,
+        effective_device_id,
         &payload.device_name,
         &payload.claim_secret,
         &remote_hint,

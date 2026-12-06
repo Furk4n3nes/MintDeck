@@ -90,11 +90,7 @@ pub fn init_tray(app: &App) -> AppResult<()> {
             handle_tray_menu_event(app_handle, event.id().as_ref());
         });
 
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
-    } else {
-        warn!("Default window icon unavailable; creating tray icon without embedded image");
-    }
+    builder = builder.icon(tauri::include_image!("icons/tray-icon.png"));
 
     builder
         .build(app)

@@ -196,6 +196,23 @@ impl DevicePairingService {
             check_rate_limit(&mut guard.rate_buckets, device_id, now_inst)?;
             expire_stale_entries(&mut guard.entries, now_inst);
 
+            if let Some(existing) = guard.entries.values_mut().find(|e| {
+                e.status == PairingStatus::Pending
+                    && (e.device_id == device_id
+                        || (e.remote_hint == remote_hint && e.device_name == device_name))
+            }) {
+                existing.claim_secret_hash = self
+                    .pairing_hmac_key
+                    .hash_claim_secret(&existing.request_id, claim_secret)?;
+                existing.expires_at_ms = expires_at_ms;
+                existing.expires_instant = now_inst + self.pairing_ttl;
+                return Ok(PairingRequestCreated {
+                    request_id: existing.request_id.clone(),
+                    status: PairingStatus::Pending,
+                    expires_in_secs: self.pairing_ttl.as_secs(),
+                });
+            }
+
             guard.entries.insert(
                 request_id.clone(),
                 InMemoryPairingEntry {

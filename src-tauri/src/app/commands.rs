@@ -311,6 +311,152 @@ fn now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Combined audit & action activity entry for local desktop inspection.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ActivityLogEntry {
+    pub source: String,
+    pub timestamp_ms: i64,
+    pub device_name: String,
+    pub event_or_action: String,
+    pub status: String,
+    pub details: String,
+}
+
+/// Switches the main window between square frameless onboarding mode (460x460, non-resizable)
+/// and full desktop application mode (1160x760, resizable).
+#[tauri::command]
+pub fn set_onboarding_window_mode(window: WebviewWindow, onboarding: bool) -> Result<(), IpcError> {
+    if onboarding {
+        let _ = window.set_resizable(false);
+        let _ = window.set_size(tauri::LogicalSize::new(460.0_f64, 460.0_f64));
+        let _ = window.center();
+    } else {
+        let _ = window.set_resizable(true);
+        let _ = window.set_size(tauri::LogicalSize::new(1160.0_f64, 760.0_f64));
+        let _ = window.center();
+    }
+    Ok(())
+}
+
+/// Persists onboarding step 1 (`user_name`, `autostart`) and updates Linux XDG autostart entry.
+#[tauri::command]
+pub fn save_onboarding_step1(
+    state: State<'_, AppState>,
+    user_name: String,
+    autostart: bool,
+) -> Result<(), IpcError> {
+    let db = state.database_arc();
+    crate::settings::persist_onboarding_step1(&db, &user_name, autostart)
+        .map_err(|e| IpcError::from(&e))?;
+
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed_home = home.trim();
+        if !trimmed_home.is_empty() {
+            let autostart_dir = std::path::PathBuf::from(trimmed_home).join(".config/autostart");
+            let desktop_file = autostart_dir.join("mintdeck.desktop");
+            if autostart {
+                let exe = std::env::current_exe()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| "mintdeck".to_string());
+                let _ = std::fs::create_dir_all(&autostart_dir);
+                let content = format!(
+                    "[Desktop Entry]\nType=Application\nName=MintDeck\nExec=\"{exe}\"\nX-GNOME-Autostart-enabled=true\n"
+                );
+                let _ = std::fs::write(&desktop_file, content);
+            } else if desktop_file.exists() {
+                let _ = std::fs::remove_file(&desktop_file);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Marks onboarding as completed in SQLite settings.
+#[tauri::command]
+pub fn complete_onboarding(state: State<'_, AppState>) -> Result<(), IpcError> {
+    let db = state.database_arc();
+    crate::settings::persist_onboarding_completed(&db).map_err(|e| IpcError::from(&e))
+}
+
+/// Closes the application window cleanly.
+#[tauri::command]
+pub fn close_app_window(window: WebviewWindow) -> Result<(), IpcError> {
+    window
+        .close()
+        .map_err(|e| IpcError::from(&AppError::Runtime(format!("failed to close window: {e}"))))
+}
+
+/// Minimizes the application window.
+#[tauri::command]
+pub fn minimize_app_window(window: WebviewWindow) -> Result<(), IpcError> {
+    window.minimize().map_err(|e| {
+        IpcError::from(&AppError::Runtime(format!(
+            "failed to minimize window: {e}"
+        )))
+    })
+}
+
+/// Lists the most recent audit and action execution logs (local Admin only).
+#[tauri::command]
+pub fn list_recent_audit_logs(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<ActivityLogEntry>, IpcError> {
+    let max_rows = limit.unwrap_or(50).clamp(1, 200) as i64;
+    let db = state.database_arc();
+    db.with_connection(|c| {
+        let mut stmt = c
+            .prepare(
+                "SELECT source, ts, dev_name, ev, st, det FROM (
+                    SELECT 'action' AS source,
+                           al.executed_at AS ts,
+                           COALESCE(d.device_name, al.device_id) AS dev_name,
+                           al.action_type AS ev,
+                           al.execution_status AS st,
+                           COALESCE(al.failure_reason, '') AS det
+                    FROM action_logs al
+                    LEFT JOIN devices d ON d.id = al.device_id
+                    UNION ALL
+                    SELECT 'audit' AS source,
+                           au.created_at AS ts,
+                           COALESCE(d.device_name, au.actor_id, au.actor_type) AS dev_name,
+                           au.event_type AS ev,
+                           CASE
+                               WHEN au.event_type LIKE '%forbidden%' OR au.event_type LIKE '%rejected%' OR au.event_type LIKE '%failed%' THEN 'denied'
+                               WHEN au.event_type LIKE '%cancelled%' THEN 'cancelled'
+                               WHEN au.event_type LIKE '%timeout%' THEN 'timeout'
+                               ELSE 'info'
+                           END AS st,
+                           au.details AS det
+                    FROM audit_logs au
+                    LEFT JOIN devices d ON d.id = au.actor_id
+                )
+                ORDER BY ts DESC
+                LIMIT ?1",
+            )
+            .map_err(|e| AppError::Database(format!("failed to prepare activity log query: {e}")))?;
+        let rows = stmt
+            .query_map(rusqlite::params![max_rows], |r| {
+                Ok(ActivityLogEntry {
+                    source: r.get(0)?,
+                    timestamp_ms: r.get(1)?,
+                    device_name: r.get(2)?,
+                    event_or_action: r.get(3)?,
+                    status: r.get(4)?,
+                    details: r.get(5)?,
+                })
+            })
+            .map_err(|e| AppError::Database(format!("failed to query activity logs: {e}")))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| AppError::Database(format!("bad activity log row: {e}")))?);
+        }
+        Ok(out)
+    })
+    .map_err(|e| IpcError::from(&e))
+}
+
 /// Lists installed Linux desktop applications from `.desktop` entries (local Admin only).
 #[tauri::command]
 pub fn list_installed_apps() -> Result<Vec<InstalledAppInfo>, IpcError> {

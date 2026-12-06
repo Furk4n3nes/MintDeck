@@ -1,342 +1,667 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MintDeck</title>
   <link rel="stylesheet" href="css/main.css" />
 </head>
-<body class="theme-dark">
-  <header class="app-header">
-    <div>
-      <h1 id="app-title">MintDeck</h1>
-      <p id="app-phase" class="subtitle">Initializing...</p>
+
+<body class="theme-dark app-booting">
+  <div id="onboarding-screen" class="onboarding-screen hidden">
+    <div class="ambient-glow ambient-glow-1" aria-hidden="true"></div>
+    <div class="ambient-glow ambient-glow-2" aria-hidden="true"></div>
+    <div class="ambient-glow ambient-glow-3" aria-hidden="true"></div>
+    <div class="ambient-glow ambient-glow-4" aria-hidden="true"></div>
+    <div class="onboarding-dragbar" data-tauri-drag-region>
+      <button type="button" id="btn-onboarding-close" class="onboarding-close-btn" aria-label="Kapat">✕</button>
     </div>
-    <span id="ipc-badge" class="badge badge-pending">Connecting IPC</span>
-  </header>
 
-  <main class="container">
-    <section id="error-banner" class="error-banner hidden" role="alert"></section>
-    <section id="info-banner" class="info-banner hidden" role="status"></section>
-
-    <section id="section-connect" class="card" aria-labelledby="connect-heading">
-      <h2 id="connect-heading">Connect a Device (QR Code &amp; Manual URL)</h2>
-      <div class="connect-layout">
-        <div id="qr-container" class="qr-box">
-          <span class="hint-text">Waiting for server...</span>
-        </div>
-        <div class="connect-details">
-          <p class="hint-text">
-            Scan this QR code with your phone or tablet, or enter the address below manually in your browser.
-            QR code contains only the dashboard URL (never tokens or secrets).
-          </p>
-          <div class="url-row">
-            <code id="connect-url" class="url-box selectable">Unavailable</code>
-            <button type="button" id="btn-copy-url" class="btn btn-primary" disabled>Copy URL</button>
-          </div>
-          <p id="qr-status-msg" class="hint-text"></p>
-        </div>
+    <div id="onboarding-intro" class="onboarding-intro hidden" aria-hidden="true">
+      <div class="intro-wordmark">
+        <span class="intro-letter intro-d0">M</span><span class="intro-letter intro-d1">i</span><span
+          class="intro-letter intro-d2">n</span><span class="intro-letter intro-d3">t</span><span
+          class="intro-letter intro-d4">D</span><span class="intro-letter intro-d5">e</span><span
+          class="intro-letter intro-d6">c</span><span class="intro-letter intro-d7">k</span>
       </div>
-    </section>
-
-    <section id="section-confirmations" class="card" aria-labelledby="confirm-heading">
-      <div class="card-header-row">
-        <h2 id="confirm-heading">Pending Dangerous Action Confirmations</h2>
-        <button type="button" id="btn-refresh-confirmations" class="btn btn-secondary">Refresh</button>
+      <div class="intro-spinner-wrap">
+        <div class="intro-spinner-ring"></div>
       </div>
-      <div id="pending-confirmations-list" class="list-container">
-        <p class="hint-text">No pending dangerous action confirmations.</p>
-      </div>
-    </section>
+      <div class="intro-ripple-ring intro-ripple-1"></div>
+      <div class="intro-ripple-ring intro-ripple-2"></div>
+    </div>
 
-    <section id="section-pairing" class="card" aria-labelledby="pairing-heading">
-      <div class="card-header-row">
-        <h2 id="pairing-heading">Pending Pairing Requests</h2>
-        <button type="button" id="btn-refresh-pairing" class="btn btn-secondary">Refresh</button>
-      </div>
-      <div id="pending-pairings-list" class="list-container">
-        <p class="hint-text">No pending pairing requests.</p>
-      </div>
-    </section>
-
-    <section id="section-devices" class="card" aria-labelledby="devices-heading">
-      <h2 id="devices-heading">Paired Devices</h2>
-      <div id="paired-devices-list" class="list-container">
-        <p class="hint-text">No paired devices yet.</p>
-      </div>
-    </section>
-
-    <section id="section-dashboards" class="card" aria-labelledby="dashboards-heading">
-      <div class="card-header-row">
-        <h2 id="dashboards-heading">Dashboards &amp; Stream Deck Buttons</h2>
-        <div class="list-item-actions">
-          <select id="dash-select" class="select-input" style="min-width: 170px;"></select>
-          <select id="dash-profile-device" class="select-input" style="min-width: 195px;" title="Profil Hedefi">
-            <option value="">Ortak Profil (Tüm Cihazlar)</option>
-          </select>
-          <button type="button" id="btn-dash-reset-profile" class="btn btn-secondary hidden">Ortak Profile Sıfırla</button>
-          <button type="button" id="btn-dash-new" class="btn btn-primary">New</button>
-          <button type="button" id="btn-dash-rename" class="btn btn-secondary">Rename</button>
-          <button type="button" id="btn-dash-clone" class="btn btn-secondary">Clone</button>
-          <button type="button" id="btn-dash-delete" class="btn btn-danger">Delete</button>
-        </div>
-      </div>
-
-      <div class="designer-workspace">
-        <div class="designer-canvas-pane">
-          <div class="designer-toolbar">
-            <span id="dash-grid-dims" class="hint-text">Grid: 6 × 4</span>
-            <span class="hint-text">Drag buttons to move &middot; Click empty cell to add</span>
-          </div>
-          <div id="dash-grid-warning" class="designer-warning hidden"></div>
-          <div id="dash-grid-canvas" class="designer-grid">
-            <p class="hint-text">Loading dashboard buttons...</p>
-          </div>
-        </div>
-
-        <div class="designer-inspector-pane">
-          <form id="dash-btn-form" class="btn-editor-form">
-            <h3 id="btn-inspector-title" style="margin: 0 0 0.6rem 0; font-size: 0.95rem;">New Button</h3>
-            <input type="hidden" id="btn-edit-id" value="" />
-            <div class="editor-grid">
-              <label class="editor-field">Title
-                <input type="text" id="btn-edit-title" class="text-input" placeholder="Mute Audio" required />
-              </label>
-              <label class="editor-field">Icon (Unicode / Data URL)
-                <input type="text" id="btn-edit-icon" class="text-input" placeholder="🔊" />
-              </label>
-              <label class="editor-field">Size
-                <select id="btn-edit-size" class="select-input">
-                  <option value="1x1" selected>1x1</option>
-                  <option value="2x1">2x1</option>
-                  <option value="1x2">1x2</option>
-                  <option value="2x2">2x2</option>
-                </select>
-              </label>
-              <label class="editor-field">Grid X
-                <input type="number" id="btn-edit-x" class="text-input" min="0" value="0" />
-              </label>
-              <label class="editor-field">Grid Y
-                <input type="number" id="btn-edit-y" class="text-input" min="0" value="0" />
-              </label>
-              <label class="editor-field">BG Color
-                <input type="text" id="btn-edit-bg" class="text-input" value="#1f6feb" />
-              </label>
-              <label class="editor-field">Text Color
-                <input type="text" id="btn-edit-fg" class="text-input" value="#ffffff" />
-              </label>
-              <label class="editor-field">Action Type
-                <select id="btn-edit-action-type" class="select-input">
-                  <option value="audio">audio</option>
-                  <option value="system">system</option>
-                  <option value="command">command</option>
-                  <option value="macro">macro</option>
-                  <option value="web">web</option>
-                  <option value="monitor">monitor</option>
-                </select>
-              </label>
-              <label class="editor-field">Behavior
-                <select id="btn-edit-behavior" class="select-input">
-                  <option value="single">single</option>
-                  <option value="toggle">toggle</option>
-                  <option value="multi">multi</option>
-                  <option value="display">display</option>
-                </select>
-              </label>
+    <div id="onboarding-step-1" class="onboarding-step1-wrap">
+      <div class="onboarding-3col">
+        <aside class="onboarding-side-col" aria-label="Nasıl Kullanılır">
+          <h3 class="side-col-title">Nasıl Kullanılır?</h3>
+          <div class="side-col-items">
+            <div class="side-col-item">
+              <div class="side-item-head">
+                <span class="side-num-badge">1</span>
+                <strong>Profilini Oluştur</strong>
+              </div>
+              <p>Adını yazıp başlangıç tercihini seç.</p>
             </div>
-            <div class="preset-row">
-              <label class="editor-field" style="flex:1;">Action Template / Preset
-                <select id="btn-edit-preset" class="select-input"></select>
-              </label>
-              <button type="button" id="btn-apply-preset" class="btn btn-secondary" style="align-self:flex-end;">Şablon Doldur</button>
+            <div class="side-col-item">
+              <div class="side-item-head">
+                <span class="side-num-badge">2</span>
+                <strong>QR Kodu Tara</strong>
+              </div>
+              <p>Telefonundan aynı Wi-Fi ağıyla bağlan.</p>
             </div>
-            <div class="preset-row">
-              <label class="editor-field" style="flex:1;">Kurulu Uygulama Seç
-                <select id="btn-installed-app" class="select-input">
-                  <option value="">Uygulama seçin...</option>
-                </select>
-              </label>
-              <button type="button" id="btn-apply-installed-app" class="btn btn-secondary" style="align-self:flex-end;">Uygula</button>
+            <div class="side-col-item">
+              <div class="side-item-head">
+                <span class="side-num-badge">3</span>
+                <strong>Cihazını Onayla</strong>
+              </div>
+              <p>Tek tıkla yetki verip kontrolü başlat.</p>
             </div>
-            <label class="editor-field" style="margin-top: 0.5rem;">Configuration JSON
-              <textarea id="btn-edit-config" class="text-input" rows="3">{"operation":"mute_toggle"}</textarea>
-            </label>
-            <div class="control-row">
-              <label style="display:flex; align-items:center; gap:0.4rem; font-size:0.86rem;">
-                <input type="checkbox" id="btn-edit-confirm" /> Requires local confirmation
-              </label>
-              <button type="submit" id="btn-edit-save" class="btn btn-primary">Save Button</button>
-              <button type="button" id="btn-edit-delete" class="btn btn-danger hidden">Delete</button>
-              <button type="button" id="btn-edit-reset" class="btn btn-secondary">Clear Form</button>
+          </div>
+        </aside>
+
+        <div class="onboarding-card onboarding-step1-card">
+          <div class="onboarding-header">
+            <img src="assets/mintdeck-logo.png" alt="MintDeck" class="onboarding-logo" />
+            <h1 class="onboarding-title">MintDeck</h1>
+          </div>
+
+          <form id="onboarding-form" class="onboarding-body">
+            <label for="onboarding-username" class="onboarding-label">Kullanıcı Adı</label>
+            <input type="text" id="onboarding-username" class="text-input onboarding-input" placeholder="Adınızı yazın..."
+              maxlength="64" autocomplete="off" />
+            <p id="onboarding-error" class="onboarding-error hidden"></p>
+            <div class="onboarding-actions">
+              <button type="submit" id="btn-onboarding-next" class="btn btn-primary onboarding-next-btn">İleri →</button>
             </div>
           </form>
         </div>
-      </div>
-    </section>
 
-    <section id="section-monitoring" class="card" aria-labelledby="mon-heading">
-      <div class="card-header-row">
-        <h2 id="mon-heading">Live System Monitoring</h2>
-        <div class="list-item-actions">
-          <label for="proc-sort" class="control-label">Processes:</label>
-          <select id="proc-sort" class="select-input" style="min-width: 140px;">
-            <option value="cpu" selected>Sort by CPU %</option>
-            <option value="ram">Sort by RAM</option>
-          </select>
-        </div>
-      </div>
-      <dl class="kv-grid">
-        <dt>Collector Status</dt><dd id="mon-status" class="status-muted">—</dd>
-        <dt>CPU</dt><dd id="mon-cpu">—</dd>
-        <dt>Memory (RAM)</dt><dd id="mon-ram">—</dd>
-        <dt>Disk Usage</dt><dd id="mon-disk">—</dd>
-        <dt>Network (DL / UL)</dt><dd id="mon-net">—</dd>
-        <dt>GPUs</dt><dd id="mon-gpu">—</dd>
-      </dl>
-      <div class="control-row" style="display:block;">
-        <div class="control-label" style="margin-bottom:0.4rem;">Top Processes</div>
-        <div id="mon-procs" class="list-container">
-          <p class="hint-text">Sampling processes...</p>
-        </div>
-      </div>
-    </section>
-
-    <section id="section-history" class="card" aria-labelledby="history-heading">
-      <div class="card-header-row">
-        <h2 id="history-heading">Monitoring History &amp; Charts</h2>
-        <div class="history-toolbar">
-          <button type="button" class="btn btn-secondary range-btn" data-range-ms="live">Canlı</button>
-          <button type="button" class="btn btn-secondary range-btn" data-range-ms="60000">1 dk</button>
-          <button type="button" class="btn btn-secondary range-btn" data-range-ms="300000">5 dk</button>
-          <button type="button" class="btn btn-secondary range-btn" data-range-ms="900000">15 dk</button>
-          <button type="button" class="btn btn-secondary range-btn active" data-range-ms="3600000">1 sa</button>
-          <button type="button" class="btn btn-secondary range-btn" data-range-ms="21600000">6 sa</button>
-          <button type="button" class="btn btn-secondary range-btn" data-range-ms="86400000">24 sa</button>
-          <button type="button" class="btn btn-secondary range-btn" data-range-ms="604800000">7 gün</button>
-          <button type="button" id="btn-history-refresh" class="btn btn-primary">Yenile</button>
-        </div>
-      </div>
-
-      <div class="charts-grid">
-        <div class="chart-card">
-          <div class="chart-card-header">
-            <h3>CPU</h3>
-            <span id="hist-cpu-summary" class="chart-summary">—</span>
-          </div>
-          <div class="chart-canvas-wrap">
-            <canvas id="chart-cpu" class="chart-canvas"></canvas>
-          </div>
-        </div>
-
-        <div class="chart-card">
-          <div class="chart-card-header">
-            <h3>RAM</h3>
-            <span id="hist-ram-summary" class="chart-summary">—</span>
-          </div>
-          <div class="chart-canvas-wrap">
-            <canvas id="chart-ram" class="chart-canvas"></canvas>
-          </div>
-        </div>
-
-        <div class="chart-card">
-          <div class="chart-card-header">
-            <h3>GPU</h3>
-            <div class="list-item-actions">
-              <select id="hist-gpu-source" class="select-input hidden" style="min-width: 150px;"></select>
-              <span id="hist-gpu-summary" class="chart-summary">—</span>
+        <aside class="onboarding-side-col" aria-label="Neler Yapabilirsin">
+          <h3 class="side-col-title">Neler Yapabilirsin?</h3>
+          <div class="side-col-items">
+            <div class="side-col-item">
+              <div class="side-item-head">
+                <span class="side-dot-badge"></span>
+                <strong>Kişisel Kontrol Paneli</strong>
+              </div>
+              <p>Telefon veya tabletini dokunmatik kısayol paneline çevir.</p>
+            </div>
+            <div class="side-col-item">
+              <div class="side-item-head">
+                <span class="side-dot-badge"></span>
+                <strong>Hızlı Aksiyonlar</strong>
+              </div>
+              <p>Uygulama aç, ses ve medyayı yönet, sistemini izle.</p>
+            </div>
+            <div class="side-col-item">
+              <div class="side-item-head">
+                <span class="side-dot-badge"></span>
+                <strong>Tamamen Yerel</strong>
+              </div>
+              <p>İnternet gerekmez, tüm bağlantı kendi ağında kalır.</p>
             </div>
           </div>
-          <div id="hist-gpu-empty" class="hint-text hidden">Desteklenen GPU geçmişi yok</div>
-          <div id="hist-gpu-wrap" class="chart-canvas-wrap">
-            <canvas id="chart-gpu" class="chart-canvas"></canvas>
-          </div>
-        </div>
+        </aside>
+      </div>
 
-        <div class="chart-card">
-          <div class="chart-card-header">
-            <h3>Network</h3>
-            <div class="list-item-actions">
-              <select id="hist-net-source" class="select-input" style="min-width: 130px;">
-                <option value="net:total" selected>net:total</option>
+      <label class="onboarding-autostart-row">
+        <input type="checkbox" id="onboarding-autostart" />
+        <span>Bilgisayar açıldığında otomatik başlat</span>
+      </label>
+    </div>
+
+    <div id="onboarding-step-2" class="onboarding-card onboarding-step2-card hidden">
+      <div class="onboarding-header">
+        <h2 class="onboarding-title onboarding-step2-title">Cihaz Bağla</h2>
+      </div>
+      <div class="onboarding-qr-wrap">
+        <div id="onboarding-qr-box" class="onboarding-qr-box">
+          <span class="hint-text">QR hazırlanıyor...</span>
+        </div>
+        <button type="button" id="onboarding-link-box" class="onboarding-link-box" title="Kopyalamak için tıklayın">
+          <span id="onboarding-link-text">Unavailable</span>
+        </button>
+        <span id="onboarding-copy-hint" class="onboarding-copy-hint"></span>
+      </div>
+      <div class="onboarding-step-footer">
+        <button type="button" id="onboarding-step2-next" class="btn btn-primary onboarding-next-btn">İleri →</button>
+      </div>
+    </div>
+
+    <div id="onboarding-step-3" class="onboarding-card onboarding-step3-card hidden">
+      <div class="onboarding-header">
+        <h2 class="onboarding-title onboarding-step3-title">Cihazlar</h2>
+        <span class="onboarding-step-sub">Etkinleştirme</span>
+      </div>
+      <div id="onboarding-devices-list" class="onboarding-devices-list">
+        <p class="hint-text">Bağlanan cihaz bekleniyor...</p>
+      </div>
+      <p class="onboarding-desc">
+        Telefonunuzdan linke girdikten sonra cihazınız yukarıda görünür. Yetki vermek için ✓, reddetmek için ✕ tuşuna
+        basın.
+      </p>
+      <div class="onboarding-step-footer">
+        <button type="button" id="onboarding-finish-btn" class="btn btn-primary onboarding-next-btn">İleri →</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="main-app-shell" class="app-shell">
+    <div class="ambient-glow ambient-glow-1" aria-hidden="true"></div>
+    <div class="ambient-glow ambient-glow-2" aria-hidden="true"></div>
+    <div class="ambient-glow ambient-glow-3" aria-hidden="true"></div>
+    <div class="ambient-glow ambient-glow-4" aria-hidden="true"></div>
+
+    <aside class="app-sidebar" aria-label="Primary Navigation">
+      <button type="button" id="sidebar-brand-card" class="sidebar-brand-card" title="MintDeck Nedir?">
+        <div class="sidebar-logo-row">
+          <img src="assets/mintdeck-logo.png" alt="MintDeck" class="sidebar-logo-img" />
+          <span class="sidebar-brand-title"><span class="brand-mint">Mint</span><span class="brand-deck">Deck</span></span>
+        </div>
+        <p id="sidebar-welcome" class="sidebar-welcome">Hoşgeldiniz</p>
+      </button>
+
+      <nav class="sidebar-nav">
+        <button type="button" class="nav-item" data-view="overview">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+          </span>
+          <span>Genel Bakış</span>
+        </button>
+        <button type="button" class="nav-item" data-view="designer">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M10 13h.01M14 13h.01M18 13h.01M8 17h8"/></svg>
+          </span>
+          <span>Deck</span>
+        </button>
+        <button type="button" class="nav-item" data-view="devices">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2.5"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+          </span>
+          <span>Cihazlar</span>
+        </button>
+        <button type="button" class="nav-item" data-view="settings">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </span>
+          <span>Ayarlar</span>
+        </button>
+      </nav>
+    </aside>
+
+    <main class="app-main">
+      <div class="app-titlebar" data-tauri-drag-region>
+        <span class="app-titlebar-label" data-tauri-drag-region>MintDeck</span>
+        <div class="app-titlebar-actions">
+          <button type="button" id="btn-win-min" class="win-ctrl-btn" aria-label="Küçült">—</button>
+          <button type="button" id="btn-win-close" class="win-ctrl-btn win-ctrl-close" aria-label="Kapat">✕</button>
+        </div>
+      </div>
+      <section id="error-banner" class="error-banner hidden" role="alert"></section>
+      <section id="info-banner" class="info-banner hidden" role="status"></section>
+
+      <div id="view-devices" class="view-panel">
+
+        <section id="section-connect" class="card" aria-labelledby="connect-heading">
+          <h2 id="connect-heading">Connect a Device (QR Code &amp; Manual URL)</h2>
+          <div class="connect-layout">
+            <div id="qr-container" class="qr-box">
+              <span class="hint-text">Waiting for server...</span>
+            </div>
+            <div class="connect-details">
+              <p class="hint-text">
+                Scan this QR code with your phone or tablet, or enter the address below manually in your browser.
+                QR code contains only the dashboard URL (never tokens or secrets).
+              </p>
+              <div class="url-row">
+                <code id="connect-url" class="url-box selectable">Unavailable</code>
+                <button type="button" id="btn-copy-url" class="btn btn-primary" disabled>Copy URL</button>
+              </div>
+              <p id="qr-status-msg" class="hint-text"></p>
+            </div>
+          </div>
+        </section>
+
+        <section id="section-confirmations" class="card" aria-labelledby="confirm-heading">
+          <div class="card-header-row">
+            <h2 id="confirm-heading">Pending Dangerous Action Confirmations</h2>
+            <button type="button" id="btn-refresh-confirmations" class="btn btn-secondary">Refresh</button>
+          </div>
+          <div id="pending-confirmations-list" class="list-container">
+            <p class="hint-text">No pending dangerous action confirmations.</p>
+          </div>
+        </section>
+
+        <section id="section-pairing" class="card" aria-labelledby="pairing-heading">
+          <div class="card-header-row">
+            <h2 id="pairing-heading">Pending Pairing Requests</h2>
+            <button type="button" id="btn-refresh-pairing" class="btn btn-secondary">Refresh</button>
+          </div>
+          <div id="pending-pairings-list" class="list-container">
+            <p class="hint-text">No pending pairing requests.</p>
+          </div>
+        </section>
+
+        <section id="section-devices" class="card" aria-labelledby="devices-heading">
+          <h2 id="devices-heading">Paired Devices</h2>
+          <div id="paired-devices-list" class="list-container">
+            <p class="hint-text">No paired devices yet.</p>
+          </div>
+        </section>
+      </div>
+
+      <div id="view-designer" class="view-panel">
+        <section id="section-dashboards" class="card" aria-labelledby="dashboards-heading">
+          <div class="dash-toolbar">
+            <h2 id="dashboards-heading" class="dash-toolbar-title">Dashboards &amp; Stream Deck</h2>
+            <div class="dash-toolbar-controls">
+              <select id="dash-select" class="select-input" style="min-width: 150px;"></select>
+              <select id="dash-profile-device" class="select-input" style="min-width: 175px;" title="Profil Hedefi">
+                <option value="">Ortak Profil (Tüm Cihazlar)</option>
               </select>
-              <span id="hist-net-summary" class="chart-summary">—</span>
+              <button type="button" id="btn-dash-reset-profile" class="btn btn-secondary hidden">Ortak Profile
+                Sıfırla</button>
+              <div class="dash-toolbar-btns">
+                <button type="button" id="btn-dash-new" class="btn btn-primary">New</button>
+                <button type="button" id="btn-dash-rename" class="btn btn-secondary">Rename</button>
+                <button type="button" id="btn-dash-clone" class="btn btn-secondary">Clone</button>
+                <button type="button" id="btn-dash-delete" class="btn btn-danger">Delete</button>
+              </div>
             </div>
           </div>
-          <div class="chart-canvas-wrap">
-            <canvas id="chart-net" class="chart-canvas"></canvas>
-          </div>
-        </div>
 
-        <div class="chart-card">
-          <div class="chart-card-header">
-            <h3>Disk I/O</h3>
-            <span id="hist-disk-summary" class="chart-summary">—</span>
+          <div class="designer-workspace">
+            <div class="designer-canvas-pane">
+              <div class="designer-toolbar">
+                <span id="dash-grid-dims" class="hint-text">Grid: 6 × 4</span>
+                <span class="hint-text">Drag buttons to move &middot; Click empty cell to add</span>
+              </div>
+              <div id="dash-grid-warning" class="designer-warning hidden"></div>
+              <div id="dash-grid-canvas" class="designer-grid">
+                <p class="hint-text">Loading dashboard buttons...</p>
+              </div>
+            </div>
+
+            <div class="designer-inspector-pane">
+              <form id="dash-btn-form" class="btn-editor-form">
+                <h3 id="btn-inspector-title" class="inspector-heading">New Button</h3>
+                <input type="hidden" id="btn-edit-id" value="" />
+
+                <div class="inspector-group">
+                  <div class="inspector-group-title">Görünüm</div>
+                  <div class="inspector-grid-2">
+                    <label class="editor-field">Title
+                      <input type="text" id="btn-edit-title" class="text-input" placeholder="Mute Audio" required />
+                    </label>
+                    <label class="editor-field">Icon (Unicode / Data URL)
+                      <input type="text" id="btn-edit-icon" class="text-input" placeholder="🔊" />
+                    </label>
+                    <label class="editor-field">BG Color
+                      <input type="text" id="btn-edit-bg" class="text-input" value="#1f6feb" />
+                    </label>
+                    <label class="editor-field">Text Color
+                      <input type="text" id="btn-edit-fg" class="text-input" value="#ffffff" />
+                    </label>
+                  </div>
+                </div>
+
+                <div class="inspector-group">
+                  <div class="inspector-group-title">Konum &amp; Boyut</div>
+                  <div class="inspector-grid-3">
+                    <label class="editor-field">Size
+                      <select id="btn-edit-size" class="select-input">
+                        <option value="1x1" selected>1x1</option>
+                        <option value="2x1">2x1</option>
+                        <option value="1x2">1x2</option>
+                        <option value="2x2">2x2</option>
+                      </select>
+                    </label>
+                    <label class="editor-field">Grid X
+                      <input type="number" id="btn-edit-x" class="text-input" min="0" value="0" />
+                    </label>
+                    <label class="editor-field">Grid Y
+                      <input type="number" id="btn-edit-y" class="text-input" min="0" value="0" />
+                    </label>
+                  </div>
+                </div>
+
+                <div class="inspector-group">
+                  <div class="inspector-group-title">Aksiyon Ayarları</div>
+                  <div class="inspector-grid-2">
+                    <label class="editor-field">Action Type
+                      <select id="btn-edit-action-type" class="select-input">
+                        <option value="audio">audio</option>
+                        <option value="system">system</option>
+                        <option value="command">command</option>
+                        <option value="macro">macro</option>
+                        <option value="web">web</option>
+                        <option value="monitor">monitor</option>
+                      </select>
+                    </label>
+                    <label class="editor-field">Behavior
+                      <select id="btn-edit-behavior" class="select-input">
+                        <option value="single">single</option>
+                        <option value="toggle">toggle</option>
+                        <option value="multi">multi</option>
+                        <option value="display">display</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="preset-row">
+                    <label class="editor-field" style="flex:1;">Kurulu Uygulama Seç
+                      <select id="btn-installed-app" class="select-input">
+                        <option value="">Uygulama seçin...</option>
+                      </select>
+                    </label>
+                    <button type="button" id="btn-apply-installed-app" class="btn btn-secondary">Uygula</button>
+                  </div>
+                  <div class="preset-row">
+                    <label class="editor-field" style="flex:1;">Action Template / Preset
+                      <select id="btn-edit-preset" class="select-input"></select>
+                    </label>
+                    <button type="button" id="btn-apply-preset" class="btn btn-secondary">Şablon Doldur</button>
+                  </div>
+                  <label class="editor-field" style="margin-top: 0.55rem;">Configuration JSON
+                    <textarea id="btn-edit-config" class="text-input json-textarea"
+                      rows="3">{"operation":"mute_toggle"}</textarea>
+                  </label>
+                </div>
+
+                <div class="inspector-footer">
+                  <label class="inspector-confirm-check">
+                    <input type="checkbox" id="btn-edit-confirm" /> Requires local confirmation
+                  </label>
+                  <div class="inspector-footer-actions">
+                    <button type="button" id="btn-edit-delete" class="btn btn-danger hidden">Delete</button>
+                    <button type="button" id="btn-edit-reset" class="btn btn-secondary">Clear Form</button>
+                    <button type="submit" id="btn-edit-save" class="btn btn-primary">Save Button</button>
+                  </div>
+                </div>
+              </form>
+            </div>
           </div>
-          <div class="chart-canvas-wrap">
-            <canvas id="chart-disk" class="chart-canvas"></canvas>
+        </section>
+      </div>
+
+      <div id="view-logs" class="view-panel">
+        <section id="section-audit" class="card" aria-labelledby="audit-heading">
+          <div class="card-header-row">
+            <h2 id="audit-heading">Audit / Activity Logs</h2>
+            <div class="list-item-actions">
+              <select id="audit-filter" class="select-input" style="min-width: 170px;">
+                <option value="all" selected>Tümü</option>
+                <option value="action">Aksiyonlar</option>
+                <option value="audit">Güvenlik / Audit</option>
+                <option value="success">Başarılı</option>
+                <option value="denied">Reddedildi / İptal / Hata</option>
+              </select>
+              <button type="button" id="btn-audit-refresh" class="btn btn-secondary">Yenile</button>
+            </div>
           </div>
+          <div id="audit-logs-list" class="log-box" style="max-height: 260px;">
+            <p class="hint-text">Loading activity logs...</p>
+          </div>
+        </section>
+      </div>
+
+      <div id="view-guide" class="view-panel active">
+        <section class="guide-hero">
+          <h2 class="guide-title">MintDeck Nedir?</h2>
+          <p class="guide-lead">
+            MintDeck, bilgisayarınızı aynı Wi-Fi ağındaki telefon veya tabletinizden dokunmatik bir kontrol paneliyle yönetmenizi sağlayan tamamen yerel bir araçtır. Bulut veya internet bağlantısı gerektirmez; tüm veriler ve komutlar yalnızca sizin özel yerel ağınızda kalır.
+          </p>
+        </section>
+
+        <section class="guide-section" aria-labelledby="guide-menus-heading">
+          <h3 id="guide-menus-heading" class="guide-section-title">Menülerde Neler Yapabilirsin?</h3>
+          <div class="guide-grid">
+            <article class="guide-card">
+              <div class="guide-card-head">
+                <span class="guide-card-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+                </span>
+                <h4>Genel Bakış</h4>
+              </div>
+              <p>Sunucu durumunu, yerel IP/QR bağlantısını ve sistem kaynaklarını (CPU/RAM vb.) anlık takip et.</p>
+            </article>
+
+            <article class="guide-card">
+              <div class="guide-card-head">
+                <span class="guide-card-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M10 13h.01M14 13h.01M18 13h.01M8 17h8"/></svg>
+                </span>
+                <h4>Deck</h4>
+              </div>
+              <p>Telefonunda görünecek kısayol butonlarını, makroları, uygulama başlatıcıları ve medya kontrollerini tasarla.</p>
+            </article>
+
+            <article class="guide-card">
+              <div class="guide-card-head">
+                <span class="guide-card-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2.5"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+                </span>
+                <h4>Cihazlar</h4>
+              </div>
+              <p>Bağlanan telefon/tabletleri gör, yeni cihazlara yetki ver veya istediğin zaman bağlantıyı kaldır.</p>
+            </article>
+
+            <article class="guide-card">
+              <div class="guide-card-head">
+                <span class="guide-card-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                </span>
+                <h4>Ayarlar</h4>
+              </div>
+              <p>Port, ağ arayüzü, otomatik başlatma ve uygulama tercihlerini özelleştir.</p>
+            </article>
+          </div>
+        </section>
+
+        <div class="guide-quick-actions">
+          <button type="button" class="guide-action-btn" data-guide-target="designer">Deck Tasarlamaya Başla →</button>
+          <button type="button" class="guide-action-btn guide-action-secondary" data-guide-target="devices">Cihazları Yönet →</button>
         </div>
       </div>
-    </section>
 
-    <section id="section-server-status" class="card" aria-labelledby="server-heading">
-      <h2 id="server-heading">Embedded LAN Server (HTTP / WS)</h2>
-      <dl class="kv-grid">
-        <dt>Status</dt><dd id="srv-status" class="status-muted">—</dd>
-        <dt>Transport</dt><dd id="srv-transport">HTTP + WebSocket (unencrypted, private local LAN)</dd>
-        <dt>Bound Address</dt><dd id="srv-bind">—</dd>
-        <dt>Active Interface</dt><dd id="srv-active-iface">—</dd>
-        <dt>Configured Port</dt><dd id="srv-port">—</dd>
-        <dt>Dashboard URL</dt><dd id="srv-url" class="selectable">—</dd>
-      </dl>
-      <div id="srv-error" class="inline-error hidden" role="alert"></div>
+      <div id="view-overview" class="view-panel">
+        <section id="section-monitoring" class="card" aria-labelledby="mon-heading">
+          <div class="card-header-row">
+            <h2 id="mon-heading">Live System Monitoring</h2>
+            <div class="list-item-actions">
+              <label for="proc-sort" class="control-label">Processes:</label>
+              <select id="proc-sort" class="select-input" style="min-width: 140px;">
+                <option value="cpu" selected>Sort by CPU %</option>
+                <option value="ram">Sort by RAM</option>
+              </select>
+            </div>
+          </div>
+          <dl class="kv-grid">
+            <dt>Collector Status</dt>
+            <dd id="mon-status" class="status-muted">—</dd>
+            <dt>CPU</dt>
+            <dd id="mon-cpu">—</dd>
+            <dt>Memory (RAM)</dt>
+            <dd id="mon-ram">—</dd>
+            <dt>Disk Usage</dt>
+            <dd id="mon-disk">—</dd>
+            <dt>Network (DL / UL)</dt>
+            <dd id="mon-net">—</dd>
+            <dt>GPUs</dt>
+            <dd id="mon-gpu">—</dd>
+          </dl>
+          <div class="control-row" style="display:block;">
+            <div class="control-label" style="margin-bottom:0.4rem;">Top Processes</div>
+            <div id="mon-procs" class="list-container">
+              <p class="hint-text">Sampling processes...</p>
+            </div>
+          </div>
+        </section>
 
-      <div class="control-row">
-        <label for="iface-select" class="control-label">IPv4 Interface:</label>
-        <select id="iface-select" class="select-input">
-          <option value="auto">Auto (recommended)</option>
-        </select>
-        <button type="button" id="btn-apply-iface" class="btn btn-primary">Apply Interface</button>
-        <button type="button" id="btn-refresh-iface" class="btn btn-secondary">Refresh</button>
+        <section id="section-history" class="card" aria-labelledby="history-heading">
+          <div class="card-header-row">
+            <h2 id="history-heading">Monitoring History &amp; Charts</h2>
+            <div class="history-toolbar">
+              <button type="button" class="btn btn-secondary range-btn" data-range-ms="live">Canlı</button>
+              <button type="button" class="btn btn-secondary range-btn" data-range-ms="60000">1 dk</button>
+              <button type="button" class="btn btn-secondary range-btn" data-range-ms="300000">5 dk</button>
+              <button type="button" class="btn btn-secondary range-btn" data-range-ms="900000">15 dk</button>
+              <button type="button" class="btn btn-secondary range-btn active" data-range-ms="3600000">1 sa</button>
+              <button type="button" class="btn btn-secondary range-btn" data-range-ms="21600000">6 sa</button>
+              <button type="button" class="btn btn-secondary range-btn" data-range-ms="86400000">24 sa</button>
+              <button type="button" class="btn btn-secondary range-btn" data-range-ms="604800000">7 gün</button>
+              <button type="button" id="btn-history-refresh" class="btn btn-primary">Yenile</button>
+            </div>
+          </div>
+
+          <div class="charts-grid">
+            <div class="chart-card">
+              <div class="chart-card-header">
+                <h3>CPU</h3>
+                <span id="hist-cpu-summary" class="chart-summary">—</span>
+              </div>
+              <div class="chart-canvas-wrap">
+                <canvas id="chart-cpu" class="chart-canvas"></canvas>
+              </div>
+            </div>
+
+            <div class="chart-card">
+              <div class="chart-card-header">
+                <h3>RAM</h3>
+                <span id="hist-ram-summary" class="chart-summary">—</span>
+              </div>
+              <div class="chart-canvas-wrap">
+                <canvas id="chart-ram" class="chart-canvas"></canvas>
+              </div>
+            </div>
+
+            <div class="chart-card">
+              <div class="chart-card-header">
+                <h3>GPU</h3>
+                <div class="list-item-actions">
+                  <select id="hist-gpu-source" class="select-input hidden" style="min-width: 150px;"></select>
+                  <span id="hist-gpu-summary" class="chart-summary">—</span>
+                </div>
+              </div>
+              <div id="hist-gpu-empty" class="hint-text hidden">Desteklenen GPU geçmişi yok</div>
+              <div id="hist-gpu-wrap" class="chart-canvas-wrap">
+                <canvas id="chart-gpu" class="chart-canvas"></canvas>
+              </div>
+            </div>
+
+            <div class="chart-card">
+              <div class="chart-card-header">
+                <h3>Network</h3>
+                <div class="list-item-actions">
+                  <select id="hist-net-source" class="select-input" style="min-width: 130px;">
+                    <option value="net:total" selected>net:total</option>
+                  </select>
+                  <span id="hist-net-summary" class="chart-summary">—</span>
+                </div>
+              </div>
+              <div class="chart-canvas-wrap">
+                <canvas id="chart-net" class="chart-canvas"></canvas>
+              </div>
+            </div>
+
+            <div class="chart-card">
+              <div class="chart-card-header">
+                <h3>Disk I/O</h3>
+                <span id="hist-disk-summary" class="chart-summary">—</span>
+              </div>
+              <div class="chart-canvas-wrap">
+                <canvas id="chart-disk" class="chart-canvas"></canvas>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
-    </section>
 
-    <section id="section-dashboard" class="card" aria-labelledby="env-heading">
-      <h2 id="env-heading">Application &amp; Environment</h2>
-      <dl class="kv-grid">
-        <dt>Version</dt><dd id="info-version">—</dd>
-        <dt>Operating System</dt><dd id="info-os">—</dd>
-        <dt>Architecture</dt><dd id="info-arch">—</dd>
-        <dt>Desktop</dt><dd id="info-desktop">—</dd>
-        <dt>Session Type</dt><dd id="info-session">—</dd>
-      </dl>
-    </section>
+      <div id="view-settings" class="view-panel">
+        <section id="section-server-status" class="card" aria-labelledby="server-heading">
+          <h2 id="server-heading">Embedded LAN Server (HTTP / WS)</h2>
+          <dl class="kv-grid">
+            <dt>Status</dt>
+            <dd id="srv-status" class="status-muted">—</dd>
+            <dt>Transport</dt>
+            <dd id="srv-transport">HTTP + WebSocket (unencrypted, private local LAN)</dd>
+            <dt>Bound Address</dt>
+            <dd id="srv-bind">—</dd>
+            <dt>Active Interface</dt>
+            <dd id="srv-active-iface">—</dd>
+            <dt>Configured Port</dt>
+            <dd id="srv-port">—</dd>
+            <dt>Dashboard URL</dt>
+            <dd id="srv-url" class="selectable">—</dd>
+          </dl>
+          <div id="srv-error" class="inline-error hidden" role="alert"></div>
 
-    <section class="card" aria-labelledby="db-heading">
-      <h2 id="db-heading">SQLite Foundation Status</h2>
-      <dl class="kv-grid">
-        <dt>Database Ready</dt><dd id="db-ready">—</dd>
-        <dt>Journal Mode</dt><dd id="db-journal">—</dd>
-        <dt>Foreign Keys</dt><dd id="db-fk">—</dd>
-        <dt>Synchronous</dt><dd id="db-sync">—</dd>
-        <dt>Busy Timeout</dt><dd id="db-timeout">—</dd>
-        <dt>Schema Version</dt><dd id="db-version">—</dd>
-      </dl>
-    </section>
+          <div class="control-row">
+            <label for="iface-select" class="control-label">IPv4 Interface:</label>
+            <select id="iface-select" class="select-input">
+              <option value="auto">Auto (recommended)</option>
+            </select>
+            <button type="button" id="btn-apply-iface" class="btn btn-primary">Apply Interface</button>
+            <button type="button" id="btn-refresh-iface" class="btn btn-secondary">Refresh</button>
+          </div>
+        </section>
 
-    <section id="section-settings" class="card" aria-labelledby="cfg-heading">
-      <h2 id="cfg-heading">Settings</h2>
-      <dl class="kv-grid">
-        <dt>Language</dt><dd id="cfg-lang">—</dd>
-        <dt>Theme</dt><dd id="cfg-theme">—</dd>
-        <dt>Configured Port</dt><dd id="cfg-port">—</dd>
-        <dt>Network Interface</dt><dd id="cfg-iface">—</dd>
-        <dt>Monitoring Enabled</dt><dd id="cfg-monitoring">—</dd>
-      </dl>
-    </section>
-  </main>
+        <section id="section-dashboard" class="card" aria-labelledby="env-heading">
+          <h2 id="env-heading">Application &amp; Environment</h2>
+          <dl class="kv-grid">
+            <dt>Version</dt>
+            <dd id="info-version">—</dd>
+            <dt>Operating System</dt>
+            <dd id="info-os">—</dd>
+            <dt>Architecture</dt>
+            <dd id="info-arch">—</dd>
+            <dt>Desktop</dt>
+            <dd id="info-desktop">—</dd>
+            <dt>Session Type</dt>
+            <dd id="info-session">—</dd>
+          </dl>
+        </section>
+
+        <section class="card" aria-labelledby="db-heading">
+          <h2 id="db-heading">SQLite Foundation Status</h2>
+          <dl class="kv-grid">
+            <dt>Database Ready</dt>
+            <dd id="db-ready">—</dd>
+            <dt>Journal Mode</dt>
+            <dd id="db-journal">—</dd>
+            <dt>Foreign Keys</dt>
+            <dd id="db-fk">—</dd>
+            <dt>Synchronous</dt>
+            <dd id="db-sync">—</dd>
+            <dt>Busy Timeout</dt>
+            <dd id="db-timeout">—</dd>
+            <dt>Schema Version</dt>
+            <dd id="db-version">—</dd>
+          </dl>
+        </section>
+
+        <section id="section-settings" class="card" aria-labelledby="cfg-heading">
+          <h2 id="cfg-heading">Settings</h2>
+          <dl class="kv-grid">
+            <dt>Language</dt>
+            <dd id="cfg-lang">—</dd>
+            <dt>Theme</dt>
+            <dd id="cfg-theme">—</dd>
+            <dt>Configured Port</dt>
+            <dd id="cfg-port">—</dd>
+            <dt>Network Interface</dt>
+            <dd id="cfg-iface">—</dd>
+            <dt>Monitoring Enabled</dt>
+            <dd id="cfg-monitoring">—</dd>
+          </dl>
+        </section>
+      </div>
+    </main>
+  </div>
 
   <script src="js/charts.js"></script>
   <script src="js/app.js"></script>
 </body>
+
 </html>
