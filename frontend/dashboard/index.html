@@ -2,12 +2,18 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#092328" />
   <title>MintDeck LAN Dashboard</title>
   <style type="text/css">
     html, body {
       margin: 0;
       padding: 0;
+      min-height: 100vh;
+      min-height: 100dvh;
       background-color: #12161b;
       color: #e6edf3;
       font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
@@ -18,6 +24,10 @@
       max-width: 640px;
       margin: 0 auto;
       padding: 16px;
+      padding-top: max(16px, env(safe-area-inset-top));
+      padding-right: max(16px, env(safe-area-inset-right));
+      padding-bottom: max(16px, env(safe-area-inset-bottom));
+      padding-left: max(16px, env(safe-area-inset-left));
     }
     .header {
       border-bottom: 1px solid #2b333d;
@@ -326,10 +336,284 @@
       color: #f2cc60;
       font-size: 13px;
     }
+
+    .landscape-hint-overlay {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      z-index: 9999;
+      background: rgba(5, 18, 21, 0.92);
+      display: -webkit-flex;
+      display: flex;
+      -webkit-flex-direction: column;
+      flex-direction: column;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-justify-content: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      color: #eaf6f4;
+    }
+
+    .landscape-hint-overlay.landscape-hint-hidden {
+      display: none !important;
+    }
+
+    .landscape-hint-icon {
+      color: #34d399;
+      margin-bottom: 16px;
+    }
+
+    .landscape-hint-title {
+      margin: 0 0 8px 0;
+      font-size: 18px;
+      font-weight: 700;
+      color: #eaf6f4;
+    }
+
+    .landscape-hint-desc {
+      margin: 0 0 20px 0;
+      font-size: 14px;
+      color: #9ec0ba;
+      max-width: 280px;
+      line-height: 1.45;
+    }
+
+    .landscape-hint-btn {
+      background: rgba(52, 211, 153, 0.16);
+      border: 1px solid #34d399;
+      color: #eaf6f4;
+      border-radius: 10px;
+      padding: 10px 18px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .fullscreen-toggle-btn {
+      position: fixed;
+      top: 12px;
+      right: 12px;
+      z-index: 50;
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      background: rgba(9, 35, 40, 0.85);
+      border: 1px solid rgba(52, 211, 153, 0.4);
+      color: #34d399;
+      display: -webkit-flex;
+      display: flex;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-justify-content: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    }
+
+    .fullscreen-toggle-btn .fs-icon-exit {
+      display: none;
+    }
+
+    body.is-fullscreen .fullscreen-toggle-btn .fs-icon-enter {
+      display: none;
+    }
+
+    body.is-fullscreen .fullscreen-toggle-btn .fs-icon-exit {
+      display: block;
+    }
+
+    .connect-landing {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      z-index: 20;
+      background-color: #092328;
+      background-image: -webkit-radial-gradient(center, circle, rgba(52, 211, 153, 0.12) 0%, rgba(9, 35, 40, 0) 65%);
+      background-image: radial-gradient(circle at center, rgba(52, 211, 153, 0.12) 0%, rgba(9, 35, 40, 0) 65%);
+      display: -webkit-flex;
+      display: flex;
+      -webkit-flex-direction: column;
+      flex-direction: column;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-justify-content: center;
+      justify-content: center;
+      padding: 24px;
+      text-align: center;
+    }
+
+    .connect-landing.hidden {
+      display: none !important;
+    }
+
+    .connect-brand-title {
+      margin: 0 0 28px 0;
+      font-family: "Segoe Script", "Brush Script MT", "Apple Chancery", Georgia, serif;
+      font-style: italic;
+      font-weight: 700;
+      font-size: 46px;
+      line-height: 1.1;
+      color: #34d399;
+      text-shadow: 0 0 26px rgba(52, 211, 153, 0.42);
+      letter-spacing: 0.5px;
+    }
+
+    .connect-start-btn {
+      min-width: 190px;
+      height: 54px;
+      padding: 0 28px;
+      border: 0;
+      border-radius: 16px;
+      background-color: #34d399;
+      background-image: -webkit-linear-gradient(135deg, #34d399 0%, #22c55e 100%);
+      background-image: linear-gradient(135deg, #34d399 0%, #22c55e 100%);
+      color: #06201a;
+      font-size: 18px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 10px 28px rgba(34, 197, 94, 0.35), 0 0 18px rgba(52, 211, 153, 0.25);
+      -webkit-transition: opacity 0.2s ease, -webkit-transform 0.15s ease;
+      transition: opacity 0.2s ease, transform 0.15s ease;
+    }
+
+    .connect-start-btn:active {
+      -webkit-transform: scale(0.97);
+      transform: scale(0.97);
+    }
+
+    .connect-landing-msg {
+      margin: 18px 0 0 0;
+      min-height: 20px;
+      font-size: 14px;
+      color: #f87171;
+      max-width: 300px;
+    }
+
+    .connect-waiting-overlay {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      z-index: 9000;
+      background: rgba(4, 15, 18, 0.92);
+      display: -webkit-flex;
+      display: flex;
+      -webkit-flex-direction: column;
+      flex-direction: column;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-justify-content: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      opacity: 0;
+      pointer-events: none;
+      -webkit-transition: opacity 0.8s ease;
+      transition: opacity 0.8s ease;
+    }
+
+    .connect-waiting-overlay.is-visible {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .waiting-spinner-wrap {
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      background: rgba(52, 211, 153, 0.08);
+      border: 1px solid rgba(52, 211, 153, 0.22);
+      display: -webkit-flex;
+      display: flex;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-justify-content: center;
+      justify-content: center;
+      margin-bottom: 18px;
+    }
+
+    .waiting-spinner-ring {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      border: 3px solid rgba(52, 211, 153, 0.2);
+      border-top-color: #34d399;
+      -webkit-animation: mintSpin 0.9s linear infinite;
+      animation: mintSpin 0.9s linear infinite;
+    }
+
+    @-webkit-keyframes mintSpin {
+      0% { -webkit-transform: rotate(0deg); }
+      100% { -webkit-transform: rotate(360deg); }
+    }
+
+    @keyframes mintSpin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+
+    .waiting-title {
+      margin: 0 0 6px 0;
+      font-size: 18px;
+      font-weight: 700;
+      color: #eaf6f4;
+    }
+
+    .waiting-sub {
+      margin: 0;
+      font-size: 13px;
+      color: #9ec0ba;
+    }
   </style>
 </head>
 <body>
-  <div class="wrap">
+  <div id="connect-landing-view" class="connect-landing">
+    <h1 class="connect-brand-title">MintDeck</h1>
+    <button type="button" id="btn-connect-start" class="connect-start-btn">Bağlan</button>
+    <p id="connect-landing-msg" class="connect-landing-msg"></p>
+  </div>
+
+  <div id="connect-waiting-overlay" class="connect-waiting-overlay" role="dialog" aria-modal="true" aria-labelledby="waiting-title">
+    <div class="waiting-spinner-wrap" aria-hidden="true">
+      <div class="waiting-spinner-ring"></div>
+    </div>
+    <h2 id="waiting-title" class="waiting-title">Bağlantı bekleniyor...</h2>
+    <p class="waiting-sub">Bilgisayar ekranından cihazı onaylayın</p>
+  </div>
+  <button type="button" id="fullscreen-toggle-btn" class="fullscreen-toggle-btn" aria-label="Tam Ekran" title="Tam Ekran">
+    <svg class="fs-icon-enter" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <polyline points="15 3 21 3 21 9"></polyline>
+      <polyline points="9 21 3 21 3 15"></polyline>
+      <line x1="21" y1="3" x2="14" y2="10"></line>
+      <line x1="3" y1="21" x2="10" y2="14"></line>
+    </svg>
+    <svg class="fs-icon-exit" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <polyline points="4 14 10 14 10 20"></polyline>
+      <polyline points="20 10 14 10 14 4"></polyline>
+      <line x1="14" y1="10" x2="21" y2="3"></line>
+      <line x1="3" y1="21" x2="10" y2="14"></line>
+    </svg>
+  </button>
+  <div id="landscape-hint-overlay" class="landscape-hint-overlay landscape-hint-hidden" role="dialog" aria-modal="true" aria-labelledby="landscape-hint-title">
+    <div class="landscape-hint-icon" aria-hidden="true">
+      <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2" y="6" width="20" height="12" rx="2.5"></rect>
+        <line x1="18" y1="12" x2="18.01" y2="12"></line>
+      </svg>
+    </div>
+    <h2 id="landscape-hint-title" class="landscape-hint-title">Cihazınızı Yatay Kullanın</h2>
+    <p class="landscape-hint-desc">Daha iyi bir kontrol paneli deneyimi için telefonunuzu veya tabletinizi yatay konuma çevirin.</p>
+    <button type="button" id="btn-dismiss-landscape" class="landscape-hint-btn">Yine de devam et</button>
+  </div>
+  <div id="connected-dashboard-view" class="wrap hidden">
     <div class="header">
       <h1>MintDeck Remote Dashboard</h1>
       <p class="subtitle">HTTP + WebSocket (unencrypted LAN) &mdash; iOS 9 Safari ES5</p>
@@ -635,6 +919,8 @@
             var msg = (data && data.error && data.error.message) || ("HTTP " + status);
             setText("pair-status", "Pairing request failed (" + msg + ")", "status-err");
             appendLog("Pairing request failed: " + msg);
+            hideWaitingOverlay();
+            setLandingMessage("Bağlantı isteği gönderilemedi. Tekrar deneyin.");
           }
         });
       }
@@ -658,10 +944,14 @@
             stopPairingPoll();
             setText("pair-status", "Pairing rejected on desktop", "status-err");
             appendLog("Pairing request was rejected by desktop admin");
+            hideWaitingOverlay();
+            setLandingMessage("Bağlantı reddedildi. Tekrar deneyin.");
           } else if (data.status === "expired" || data.status === "cancelled_shutdown") {
             stopPairingPoll();
             setText("pair-status", "Pairing expired; click Request Pairing", "status-err");
             appendLog("Pairing request ended with status: " + data.status);
+            hideWaitingOverlay();
+            setLandingMessage("Bağlantı zaman aşımına uğradı. Tekrar deneyin.");
           }
         });
       }
@@ -681,11 +971,15 @@
             setText("pair-status", "Paired", "status-ok");
             setText("pair-role", data.role || "viewer", "status-ok");
             appendLog("Device paired successfully as role=" + (data.role || "viewer"));
+            showConnectedDashboard();
             connectWs();
+            loadMobileDeckViaRest();
           } else {
             var msg = (data && data.error && data.error.message) || ("HTTP " + status);
             setText("pair-status", "Claim failed (" + msg + ")", "status-err");
             appendLog("Claim failed: " + msg);
+            hideWaitingOverlay();
+            setLandingMessage("Bağlantı tamamlanamadı. Tekrar deneyin.");
           }
         });
       }
@@ -1836,7 +2130,48 @@
         if (el) { el.onclick = fn; }
       }
 
+      function showWaitingOverlay() {
+        var ov = byId("connect-waiting-overlay");
+        if (ov) {
+          ov.className = "connect-waiting-overlay is-visible";
+        }
+      }
+
+      function hideWaitingOverlay() {
+        var ov = byId("connect-waiting-overlay");
+        if (ov) {
+          ov.className = "connect-waiting-overlay";
+        }
+      }
+
+      function setLandingMessage(msg) {
+        var el = byId("connect-landing-msg");
+        if (el) {
+          el.textContent = msg || "";
+        }
+      }
+
+      function showConnectedDashboard() {
+        var landing = byId("connect-landing-view");
+        var dash = byId("connected-dashboard-view");
+        if (landing) {
+          landing.className = "connect-landing hidden";
+        }
+        if (dash) {
+          dash.className = "wrap";
+        }
+        hideWaitingOverlay();
+      }
+
       function init() {
+        var connectStartBtn = byId("btn-connect-start");
+        if (connectStartBtn) {
+          connectStartBtn.addEventListener("click", function () {
+            setLandingMessage("");
+            showWaitingOverlay();
+            startPairing();
+          });
+        }
         initHistoryUi();
         var tabsBar = byId("main-tabs");
         if (tabsBar) {
@@ -1926,26 +2261,132 @@
               safeSetStorage(STORAGE_ROLE, assignedRole);
               setText("pair-status", "Paired", "status-ok");
               setText("pair-role", assignedRole, "status-ok");
+              showConnectedDashboard();
               connectWs();
               loadMobileDeckViaRest();
             } else if (st === 401 || st === 403) {
               safeRemoveStorage(STORAGE_TOKEN);
               deviceToken = null;
               setText("pair-status", "Cihaz erişimi kaldırıldı; yeniden eşleştiriliyor...", "status-err");
-              startPairing();
+              setLandingMessage("Cihaz erişimi kaldırıldı. Tekrar bağlanabilirsiniz.");
             } else {
+              showConnectedDashboard();
               connectWs();
               loadMobileDeckViaRest();
             }
           });
-        } else {
-          startPairing();
         }
       }
 
+      function setupLandscapeHint() {
+        var overlay = byId("landscape-hint-overlay");
+        var dismissBtn = byId("btn-dismiss-landscape");
+        if (!overlay) { return; }
+        var dismissed = false;
+
+        function updateOverlay() {
+          if (dismissed) {
+            overlay.className = "landscape-hint-overlay landscape-hint-hidden";
+            return;
+          }
+          var isPortrait = window.innerHeight > window.innerWidth;
+          overlay.className = isPortrait
+            ? "landscape-hint-overlay"
+            : "landscape-hint-overlay landscape-hint-hidden";
+        }
+
+        if (dismissBtn) {
+          dismissBtn.addEventListener("click", function () {
+            dismissed = true;
+            updateOverlay();
+          });
+        }
+        window.addEventListener("resize", updateOverlay);
+        window.addEventListener("orientationchange", updateOverlay);
+        updateOverlay();
+      }
+
+      function setupFullscreenToggle() {
+        var btn = byId("fullscreen-toggle-btn");
+        if (!btn) { return; }
+
+        var isStandalone =
+          window.navigator.standalone === true ||
+          (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
+        if (isStandalone) {
+          btn.style.display = "none";
+          return;
+        }
+
+        function isFullscreenActive() {
+          return !!(document.fullscreenElement || document.webkitFullscreenElement);
+        }
+
+        function syncFullscreenState() {
+          var active = isFullscreenActive();
+          if (active) {
+            document.body.classList.add("is-fullscreen");
+            btn.setAttribute("aria-label", "Tam Ekrandan Çık");
+            btn.setAttribute("title", "Tam Ekrandan Çık");
+          } else {
+            document.body.classList.remove("is-fullscreen");
+            btn.setAttribute("aria-label", "Tam Ekran");
+            btn.setAttribute("title", "Tam Ekran");
+          }
+        }
+
+        btn.addEventListener("click", function () {
+          var docEl = document.documentElement;
+          if (!isFullscreenActive()) {
+            var req = docEl.requestFullscreen || docEl.webkitRequestFullscreen;
+            if (typeof req !== "function") {
+              window.alert("Tam ekran için tarayıcı menüsünden 'Ana Ekrana Ekle' seçeneğini kullanın.");
+              return;
+            }
+            try {
+              var res = req.call(docEl);
+              if (res && typeof res.then === "function") {
+                res.then(function () {
+                  try {
+                    if (window.screen && window.screen.orientation && typeof window.screen.orientation.lock === "function") {
+                      window.screen.orientation.lock("landscape").catch(function () {});
+                    }
+                  } catch (e) {}
+                }).catch(function () {});
+              } else {
+                try {
+                  if (window.screen && window.screen.orientation && typeof window.screen.orientation.lock === "function") {
+                    window.screen.orientation.lock("landscape");
+                  }
+                } catch (e) {}
+              }
+            } catch (err) {
+              window.alert("Tam ekran için tarayıcı menüsünden 'Ana Ekrana Ekle' seçeneğini kullanın.");
+            }
+          } else {
+            var exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+            if (typeof exitFn === "function") {
+              try {
+                exitFn.call(document);
+              } catch (e) {}
+            }
+          }
+        });
+
+        document.addEventListener("fullscreenchange", syncFullscreenState);
+        document.addEventListener("webkitfullscreenchange", syncFullscreenState);
+        syncFullscreenState();
+      }
+
       if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", init);
+        document.addEventListener("DOMContentLoaded", function () {
+          setupLandscapeHint();
+          setupFullscreenToggle();
+          init();
+        });
       } else {
+        setupLandscapeHint();
+        setupFullscreenToggle();
         init();
       }
     })();
