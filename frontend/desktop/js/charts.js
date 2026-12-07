@@ -208,7 +208,7 @@
     ctx.textAlign = "right";
     ctx.fillText(formatTimeLabel(toMs, spanMs), padLeft + plotW, padTop + plotH + 6);
 
-    // Draw each series with gap support on null values
+    // Draw each series with smooth curves, gradient fill, and live endpoint dot
     var anyDownsampled = false;
     var ySpan = Math.max(1e-9, bounds.maxY - bounds.minY);
     for (var s = 0; s < seriesList.length; s++) {
@@ -221,15 +221,17 @@
         continue;
       }
 
-      ctx.strokeStyle = ser.color || "#3b82f6";
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      var needMove = true;
+      var color = ser.color || "#34d399";
+      var segments = [];
+      var currentSeg = [];
       for (var i = 0; i < pts.length; i++) {
         var pt = pts[i];
         var v = pt.avg_value;
         if (v === null || v === undefined || isNaN(v)) {
-          needMove = true;
+          if (currentSeg.length > 0) {
+            segments.push(currentSeg);
+            currentSeg = [];
+          }
           continue;
         }
         var xRatio = (pt.recorded_at - fromMs) / spanMs;
@@ -240,15 +242,72 @@
         if (yRatio < 0) { yRatio = 0; }
         if (yRatio > 1) { yRatio = 1; }
         var y = padTop + plotH * (1 - yRatio);
-
-        if (needMove) {
-          ctx.moveTo(x, y);
-          needMove = false;
-        } else {
-          ctx.lineTo(x, y);
-        }
+        currentSeg.push({ x: x, y: y });
       }
-      ctx.stroke();
+      if (currentSeg.length > 0) {
+        segments.push(currentSeg);
+      }
+
+      var lastValidPt = null;
+      for (var segIdx = 0; segIdx < segments.length; segIdx++) {
+        var seg = segments[segIdx];
+        if (seg.length === 0) { continue; }
+        lastValidPt = seg[seg.length - 1];
+
+        // Soft gradient area fill
+        if (seg.length >= 2) {
+          var grad = ctx.createLinearGradient(0, padTop, 0, padTop + plotH);
+          grad.addColorStop(0, color + "44");
+          grad.addColorStop(1, color + "00");
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(seg[0].x, padTop + plotH);
+          ctx.lineTo(seg[0].x, seg[0].y);
+          for (var j = 1; j < seg.length - 1; j++) {
+            var midX = (seg[j].x + seg[j + 1].x) / 2;
+            var midY = (seg[j].y + seg[j + 1].y) / 2;
+            ctx.quadraticCurveTo(seg[j].x, seg[j].y, midX, midY);
+          }
+          ctx.lineTo(seg[seg.length - 1].x, seg[seg.length - 1].y);
+          ctx.lineTo(seg[seg.length - 1].x, padTop + plotH);
+          ctx.closePath();
+          ctx.fillStyle = grad;
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Smooth glowing stroke
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.2;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 8;
+        ctx.beginPath();
+        ctx.moveTo(seg[0].x, seg[0].y);
+        for (var k = 1; k < seg.length - 1; k++) {
+          var mX = (seg[k].x + seg[k + 1].x) / 2;
+          var mY = (seg[k].y + seg[k + 1].y) / 2;
+          ctx.quadraticCurveTo(seg[k].x, seg[k].y, mX, mY);
+        }
+        if (seg.length > 1) {
+          ctx.lineTo(seg[seg.length - 1].x, seg[seg.length - 1].y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (lastValidPt) {
+        ctx.save();
+        ctx.fillStyle = color;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 10;
+        ctx.beginPath();
+        ctx.arc(lastValidPt.x, lastValidPt.y, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
     }
 
     if (anyDownsampled) {

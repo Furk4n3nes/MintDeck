@@ -468,33 +468,29 @@
       <div id="view-overview" class="view-panel">
         <section id="section-monitoring" class="card" aria-labelledby="mon-heading">
           <div class="card-header-row">
-            <h2 id="mon-heading">Live System Monitoring</h2>
+            <h2 id="mon-heading">Canlı Sistem İzleme</h2>
           </div>
           <dl class="kv-grid">
-            <dt>Collector Status</dt>
+            <dt>Toplayıcı Durumu</dt>
             <dd id="mon-status" class="status-muted">—</dd>
             <dt>CPU</dt>
             <dd id="mon-cpu">—</dd>
-            <dt>Memory (RAM)</dt>
+            <dt>Bellek (RAM)</dt>
             <dd id="mon-ram">—</dd>
-            <dt>Disk Usage</dt>
-            <dd id="mon-disk">—</dd>
-            <dt>Network (DL / UL)</dt>
-            <dd id="mon-net">—</dd>
-            <dt>GPUs</dt>
+            <dt>Ekran Kartları (GPU)</dt>
             <dd id="mon-gpu">—</dd>
           </dl>
         </section>
 
         <section id="section-history" class="card" aria-labelledby="history-heading">
           <div class="card-header-row">
-            <h2 id="history-heading">Monitoring History &amp; Charts</h2>
+            <h2 id="history-heading">İzleme Geçmişi ve Grafikler</h2>
             <div class="history-toolbar">
-              <button type="button" class="btn btn-secondary range-btn" data-range-ms="live">Canlı</button>
+              <button type="button" class="btn btn-secondary range-btn active" data-range-ms="live">Canlı</button>
               <button type="button" class="btn btn-secondary range-btn" data-range-ms="60000">1 dk</button>
               <button type="button" class="btn btn-secondary range-btn" data-range-ms="300000">5 dk</button>
               <button type="button" class="btn btn-secondary range-btn" data-range-ms="900000">15 dk</button>
-              <button type="button" class="btn btn-secondary range-btn active" data-range-ms="3600000">1 sa</button>
+              <button type="button" class="btn btn-secondary range-btn" data-range-ms="3600000">1 sa</button>
               <button type="button" class="btn btn-secondary range-btn" data-range-ms="21600000">6 sa</button>
               <button type="button" class="btn btn-secondary range-btn" data-range-ms="86400000">24 sa</button>
               <button type="button" class="btn btn-secondary range-btn" data-range-ms="604800000">7 gün</button>
@@ -525,40 +521,15 @@
 
             <div class="chart-card">
               <div class="chart-card-header">
-                <h3>GPU</h3>
                 <div class="list-item-actions">
+                  <h3>GPU</h3>
                   <select id="hist-gpu-source" class="select-input hidden" style="min-width: 150px;"></select>
-                  <span id="hist-gpu-summary" class="chart-summary">—</span>
                 </div>
+                <span id="hist-gpu-summary" class="chart-summary">—</span>
               </div>
               <div id="hist-gpu-empty" class="hint-text hidden">Desteklenen GPU geçmişi yok</div>
               <div id="hist-gpu-wrap" class="chart-canvas-wrap">
                 <canvas id="chart-gpu" class="chart-canvas"></canvas>
-              </div>
-            </div>
-
-            <div class="chart-card">
-              <div class="chart-card-header">
-                <h3>Network</h3>
-                <div class="list-item-actions">
-                  <select id="hist-net-source" class="select-input" style="min-width: 130px;">
-                    <option value="net:total" selected>net:total</option>
-                  </select>
-                  <span id="hist-net-summary" class="chart-summary">—</span>
-                </div>
-              </div>
-              <div class="chart-canvas-wrap">
-                <canvas id="chart-net" class="chart-canvas"></canvas>
-              </div>
-            </div>
-
-            <div class="chart-card">
-              <div class="chart-card-header">
-                <h3>Disk I/O</h3>
-                <span id="hist-disk-summary" class="chart-summary">—</span>
-              </div>
-              <div class="chart-canvas-wrap">
-                <canvas id="chart-disk" class="chart-canvas"></canvas>
               </div>
             </div>
           </div>

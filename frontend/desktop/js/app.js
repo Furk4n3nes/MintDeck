@@ -559,19 +559,25 @@
         var gpuLines = [];
         for (var gIdx = 0; gIdx < snap.gpus.length; gIdx++) {
           var g = snap.gpus[gIdx];
-          var u = g.utilization_percent !== null ? (g.utilization_percent.toFixed(0) + "%") : "Unavailable";
-          var t = g.temperature_celsius !== null ? (g.temperature_celsius.toFixed(1) + " °C") : "Unavailable";
-          var vram = (g.memory_used_bytes !== null && g.memory_total_bytes !== null)
-            ? (formatBytes(g.memory_used_bytes) + " / " + formatBytes(g.memory_total_bytes))
-            : "Unavailable";
+          var parts = [];
+          if (g.utilization_percent !== null && g.utilization_percent !== undefined) {
+            parts.push("Kullanım: " + g.utilization_percent.toFixed(0) + "%");
+          }
+          if (g.temperature_celsius !== null && g.temperature_celsius !== undefined) {
+            parts.push("Sıcaklık: " + g.temperature_celsius.toFixed(1) + " °C");
+          }
+          if (g.memory_used_bytes !== null && g.memory_total_bytes !== null) {
+            parts.push("VRAM: " + formatBytes(g.memory_used_bytes) + " / " + formatBytes(g.memory_total_bytes));
+          }
           gpuLines.push(
-            escapeHtml(g.name) + " — Usage: " + escapeHtml(u) +
-            " | Temp: " + escapeHtml(t) + " | VRAM: " + escapeHtml(vram)
+            parts.length > 0
+              ? (escapeHtml(g.name) + " — " + escapeHtml(parts.join(" · ")))
+              : escapeHtml(g.name)
           );
         }
         gpuEl.innerHTML = gpuLines.join("<br />");
       } else {
-        gpuEl.textContent = "Unavailable";
+        gpuEl.textContent = "Kullanılamıyor";
       }
     }
   }
@@ -601,8 +607,8 @@
     }
 
     var Charts = window.MintDeckCharts;
-    var isLiveMode = false;
-    var activeRangeMs = 3600000; // default 1 sa
+    var isLiveMode = true;
+    var activeRangeMs = "live"; // default Canlı
     var selectedGpuSource = null;
     var selectedNetSource = "net:total";
     var chartStates = {};
@@ -675,9 +681,20 @@
           gpuSelect.innerHTML = "";
           for (var g = 0; g < gpuSources.length; g++) {
             var opt = document.createElement("option");
-            opt.value = gpuSources[g];
-            opt.textContent = gpuSources[g];
-            if (gpuSources[g] === selectedGpuSource) {
+            var srcId = gpuSources[g];
+            var label = "GPU " + (g + 1);
+            if (lastMonitoringSnapshot && lastMonitoringSnapshot.gpus) {
+              for (var gi = 0; gi < lastMonitoringSnapshot.gpus.length; gi++) {
+                var gpuObj = lastMonitoringSnapshot.gpus[gi];
+                if (gpuObj && gpuObj.id && (srcId === "gpu:" + gpuObj.id || srcId.indexOf(gpuObj.id) !== -1)) {
+                  label = gpuObj.name || label;
+                  break;
+                }
+              }
+            }
+            opt.value = srcId;
+            opt.textContent = label;
+            if (srcId === selectedGpuSource) {
               opt.selected = true;
             }
             gpuSelect.appendChild(opt);

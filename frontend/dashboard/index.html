@@ -416,8 +416,6 @@
         <h2>Live System Monitoring</h2>
         <div class="row"><span class="label">CPU:</span><span id="m-cpu">—</span></div>
         <div class="row"><span class="label">RAM:</span><span id="m-ram">—</span></div>
-        <div class="row"><span class="label">Disk:</span><span id="m-disk">—</span></div>
-        <div class="row"><span class="label">Network:</span><span id="m-net">—</span></div>
         <div class="row"><span class="label">GPUs:</span></div>
         <div id="m-gpu" class="log-box" style="margin-bottom:8px;">Unavailable</div>
       </div>
@@ -463,25 +461,6 @@
         </div>
         <div id="hist-gpu-empty" class="subtitle hidden">Desteklenen GPU geçmişi yok</div>
         <div id="hist-gpu-wrap" class="chart-canvas-wrap"><canvas id="chart-gpu" class="chart-canvas"></canvas></div>
-      </div>
-
-      <div class="chart-card">
-        <div class="chart-header">
-          <span class="chart-title">Network</span>
-          <select id="hist-net-source" class="hist-select">
-            <option value="net:total" selected>net:total</option>
-          </select>
-          <span id="hist-net-summary" class="chart-summary">—</span>
-        </div>
-        <div class="chart-canvas-wrap"><canvas id="chart-net" class="chart-canvas"></canvas></div>
-      </div>
-
-      <div class="chart-card">
-        <div class="chart-header">
-          <span class="chart-title">Disk I/O</span>
-          <span id="hist-disk-summary" class="chart-summary">—</span>
-        </div>
-        <div class="chart-canvas-wrap"><canvas id="chart-disk" class="chart-canvas"></canvas></div>
       </div>
     </div>
   </div>

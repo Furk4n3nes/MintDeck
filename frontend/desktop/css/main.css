@@ -1197,13 +1197,19 @@ body.theme-light .control-label {
 }
 
 .select-input {
-  background-color: #14171c;
-  color: #e8edf2;
-  border: 1px solid #3a4452;
-  border-radius: 6px;
-  padding: 0.4rem 0.65rem;
+  background-color: #0b292f;
+  color: #eaf6f4;
+  color-scheme: dark;
+  border: 1px solid rgba(52, 211, 153, 0.28);
+  border-radius: 10px;
+  padding: 0.42rem 0.7rem;
   font-size: 0.9rem;
   min-width: 220px;
+}
+
+.select-input option {
+  background-color: #0b292f;
+  color: #eaf6f4;
 }
 
 body.theme-light .select-input {
@@ -1423,15 +1429,24 @@ body.theme-light .list-item {
 
 .charts-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
-  gap: 1rem;
+  grid-template-columns: 1fr;
+  gap: 16px;
 }
 
 .chart-card {
-  border: 1px solid #2a313c;
-  border-radius: 6px;
-  padding: 0.85rem;
-  background-color: #14171c;
+  border: 1px solid rgba(52, 211, 153, 0.2);
+  border-radius: 16px;
+  padding: 16px 18px;
+  background: rgba(11, 41, 47, 0.56);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  transition: border-color 200ms ease, box-shadow 200ms ease;
+}
+
+.chart-card:hover {
+  border-color: rgba(52, 211, 153, 0.42);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32), 0 0 18px rgba(52, 211, 153, 0.1);
 }
 
 body.theme-light .chart-card {
@@ -1464,7 +1479,7 @@ body.theme-light .chart-summary {
 
 .chart-canvas-wrap {
   width: 100%;
-  height: 170px;
+  height: 190px;
 }
 
 .chart-canvas {
