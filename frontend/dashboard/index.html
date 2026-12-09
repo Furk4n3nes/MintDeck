@@ -12,13 +12,186 @@
     html, body {
       margin: 0;
       padding: 0;
-      min-height: 100vh;
-      min-height: 100dvh;
-      background-color: #12161b;
-      color: #e6edf3;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      overscroll-behavior: none;
+      touch-action: manipulation;
+      background-color: #092328;
+      color: #eaf6f4;
       font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
       font-size: 15px;
       line-height: 1.45;
+    }
+
+    .connected-shell {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #092328;
+      margin: 0;
+      padding: 0;
+    }
+
+    .connected-shell.hidden {
+      display: none !important;
+    }
+
+    .connected-topbar {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 52px;
+      display: -webkit-flex;
+      display: flex;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-justify-content: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 0 56px;
+      box-sizing: border-box;
+      border-bottom: 1px solid rgba(52, 211, 153, 0.14);
+      background: rgba(7, 28, 32, 0.85);
+    }
+
+    .connected-tab-btn {
+      padding: 7px 20px;
+      border-radius: 999px;
+      border: 1px solid rgba(52, 211, 153, 0.18);
+      background: rgba(14, 47, 54, 0.45);
+      color: #9ec0ba;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      -webkit-transition: all 0.18s ease;
+      transition: all 0.18s ease;
+    }
+
+    .connected-tab-btn.active {
+      border-color: #34d399;
+      background: rgba(52, 211, 153, 0.18);
+      color: #eaf6f4;
+      box-shadow: 0 0 14px rgba(52, 211, 153, 0.25);
+    }
+
+    .connected-stage {
+      position: absolute;
+      top: 52px;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      overflow: hidden;
+      padding: 4px;
+      box-sizing: border-box;
+    }
+
+    .connected-stage.hidden {
+      display: none !important;
+    }
+
+    .deck-grid-4x2 {
+      position: relative;
+      width: 100%;
+      height: 100%;
+    }
+
+    .deck-slot-empty {
+      position: absolute;
+      padding: 6px;
+      box-sizing: border-box;
+      pointer-events: none;
+    }
+
+    .deck-slot-empty-inner {
+      width: 100%;
+      height: 100%;
+      border-radius: 14px;
+      border: 1px dashed rgba(52, 211, 153, 0.14);
+      background: rgba(11, 41, 47, 0.28);
+      box-sizing: border-box;
+    }
+
+    .deck-cell {
+      position: absolute;
+      padding: 6px;
+      box-sizing: border-box;
+    }
+
+    .deck-cell .deck-btn {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      border-radius: 14px;
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      background: rgba(14, 47, 54, 0.85);
+      color: #eaf6f4;
+      display: -webkit-flex;
+      display: flex;
+      -webkit-flex-direction: column;
+      flex-direction: column;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-justify-content: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px;
+      box-sizing: border-box;
+      cursor: pointer;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+      -webkit-transition: -webkit-transform 0.12s ease, border-color 0.15s ease;
+      transition: transform 0.12s ease, border-color 0.15s ease;
+    }
+
+    .deck-cell .deck-btn:active {
+      -webkit-transform: scale(0.95);
+      transform: scale(0.95);
+      border-color: #34d399;
+    }
+
+    .history-stage-inner {
+      width: 100%;
+      height: 100%;
+      display: -webkit-flex;
+      display: flex;
+      -webkit-flex-direction: column;
+      flex-direction: column;
+      gap: 8px;
+      padding: 6px;
+      box-sizing: border-box;
+    }
+
+    .history-stage-inner .chart-card {
+      -webkit-flex: 1 1 0;
+      flex: 1 1 0;
+      min-height: 0;
+      margin: 0;
+      padding: 8px 12px;
+      border-radius: 14px;
+      background: rgba(11, 41, 47, 0.6);
+      border: 1px solid rgba(52, 211, 153, 0.2);
+      display: -webkit-flex;
+      display: flex;
+      -webkit-flex-direction: column;
+      flex-direction: column;
+    }
+
+    .history-stage-inner .chart-canvas-wrap {
+      -webkit-flex: 1 1 0;
+      flex: 1 1 0;
+      min-height: 0;
+      height: auto;
     }
     .wrap {
       max-width: 640px;
@@ -613,138 +786,43 @@
     <p class="landscape-hint-desc">Daha iyi bir kontrol paneli deneyimi için telefonunuzu veya tabletinizi yatay konuma çevirin.</p>
     <button type="button" id="btn-dismiss-landscape" class="landscape-hint-btn">Yine de devam et</button>
   </div>
-  <div id="connected-dashboard-view" class="wrap hidden">
-    <div class="header">
-      <h1>MintDeck Remote Dashboard</h1>
-      <p class="subtitle">HTTP + WebSocket (unencrypted LAN) &mdash; iOS 9 Safari ES5</p>
+  <div id="connected-dashboard-view" class="connected-shell hidden">
+    <div class="connected-topbar" id="main-tabs">
+      <button type="button" class="connected-tab-btn active" data-tab="deck">MintDeck</button>
+      <button type="button" class="connected-tab-btn" data-tab="history">Grafik</button>
     </div>
 
-    <div class="top-bar">
-      <div class="top-bar-left">
-        <span id="top-conn-badge" class="badge status-warn">Bağlantı yok</span>
-        <span id="top-role-badge" class="badge">Viewer</span>
-      </div>
-      <div class="top-bar-right">
-        <button type="button" id="btn-top-refresh" class="btn btn-secondary" style="margin:0;padding:5px 10px;font-size:12px;">Yenile</button>
-      </div>
+    <div id="tab-deck" class="connected-stage">
+      <div id="deck-grid" class="deck-grid-4x2"></div>
     </div>
 
-    <div class="tab-bar" id="main-tabs">
-      <button type="button" class="tab-btn active" data-tab="deck">Deck</button>
-      <button type="button" class="tab-btn" data-tab="monitoring">Canlı İzleme</button>
-      <button type="button" class="tab-btn tab-btn-last" data-tab="history">Grafikler</button>
-    </div>
-
-    <div id="tab-deck">
-      <div class="card" id="section-deck">
-        <h2>Stream Deck</h2>
-        <div id="deck-viewer-banner" class="viewer-banner hidden">
-          Salt-okunur (Viewer) modu: butonlar kilitli, aksiyon çalıştırılamaz.
-        </div>
-        <div id="deck-selector-bar" class="deck-selector-bar hidden">
-          <label for="deck-select" class="subtitle" style="margin-right:6px;">Dashboard:</label>
-          <select id="deck-select" class="hist-select"></select>
-          <div id="deck-strip" class="deck-strip"></div>
-        </div>
-        <div id="deck-pending-bar" class="deck-pending-bar hidden">
-          <span id="deck-pending-msg">Masaüstünde onay bekleniyor...</span>
-          <button type="button" id="btn-deck-cancel" class="btn btn-secondary" style="margin-left:8px;">İptal Et</button>
-        </div>
-        <div id="deck-status" class="subtitle">Connect to load dashboard buttons.</div>
-        <div id="deck-grid" class="deck-grid"></div>
-      </div>
-
-      <div class="card">
-        <h2>
-          Bağlantı &amp; Eşleştirme
-          <button type="button" id="btn-toggle-diag" class="btn btn-secondary" style="float:right;margin:0;padding:3px 8px;font-size:12px;">Gizle/Göster</button>
-        </h2>
-        <div id="diag-panel">
-          <div class="notice">
-            Connection mode: <strong>HTTP + WebSocket (unencrypted)</strong>. Designed strictly for use on your private local home network.
+    <div id="tab-history" class="connected-stage hidden">
+      <div class="history-stage-inner">
+        <div class="chart-card">
+          <div class="chart-header">
+            <span class="chart-title">CPU</span>
+            <span id="hist-cpu-summary" class="chart-summary">—</span>
           </div>
-          <div class="row">
-            <span class="label">Device ID:</span>
-            <span id="dev-id">—</span>
-          </div>
-          <div class="row">
-            <span class="label">Pairing Status:</span>
-            <span id="pair-status" class="status-warn">Initializing...</span>
-          </div>
-          <div class="row">
-            <span class="label">Assigned Role:</span>
-            <span id="pair-role">—</span>
-          </div>
-          <div class="row">
-            <span class="label">Socket State:</span>
-            <span id="ws-status" class="status-warn">Disconnected</span>
-          </div>
-          <div class="row">
-            <span class="label">Last Pong:</span>
-            <span id="ws-pong">—</span>
-          </div>
-          <button type="button" id="btn-pair-retry" class="btn">Request Pairing</button>
-          <button type="button" id="btn-pair-reset" class="btn btn-secondary">Forget Local Token</button>
-          <button type="button" id="btn-ws-connect" class="btn">Connect WS</button>
-          <button type="button" id="btn-ws-ping" class="btn btn-secondary">Send Ping</button>
-          <button type="button" id="btn-ws-close" class="btn btn-secondary">Disconnect</button>
-          <div style="margin-top:10px;">
-            <div id="log-box" class="log-box">Ready.</div>
-          </div>
+          <div class="chart-canvas-wrap"><canvas id="chart-cpu" class="chart-canvas"></canvas></div>
         </div>
-      </div>
-    </div>
 
-    <div id="tab-monitoring" class="hidden">
-      <div class="card">
-        <h2>Live System Monitoring</h2>
-        <div class="row"><span class="label">CPU:</span><span id="m-cpu">—</span></div>
-        <div class="row"><span class="label">RAM:</span><span id="m-ram">—</span></div>
-        <div class="row"><span class="label">GPUs:</span></div>
-        <div id="m-gpu" class="log-box" style="margin-bottom:8px;">Unavailable</div>
-      </div>
-    </div>
-
-    <div id="tab-history" class="hidden">
-      <div class="card" id="section-history">
-      <h2>Monitoring History &amp; Charts</h2>
-      <div class="history-toolbar" id="hist-range-bar">
-        <button type="button" class="range-btn" data-range-ms="live">Canlı</button>
-        <button type="button" class="range-btn" data-range-ms="60000">1 dk</button>
-        <button type="button" class="range-btn" data-range-ms="300000">5 dk</button>
-        <button type="button" class="range-btn" data-range-ms="900000">15 dk</button>
-        <button type="button" class="range-btn active" data-range-ms="3600000">1 sa</button>
-        <button type="button" class="range-btn" data-range-ms="21600000">6 sa</button>
-        <button type="button" class="range-btn" data-range-ms="86400000">24 sa</button>
-        <button type="button" class="range-btn" data-range-ms="604800000">7 gün</button>
-        <button type="button" id="btn-hist-refresh" class="btn">Yenile</button>
-      </div>
-      <div id="hist-status" class="subtitle">Waiting for authentication...</div>
-
-      <div class="chart-card">
-        <div class="chart-header">
-          <span class="chart-title">CPU</span>
-          <span id="hist-cpu-summary" class="chart-summary">—</span>
+        <div class="chart-card">
+          <div class="chart-header">
+            <span class="chart-title">RAM</span>
+            <span id="hist-ram-summary" class="chart-summary">—</span>
+          </div>
+          <div class="chart-canvas-wrap"><canvas id="chart-ram" class="chart-canvas"></canvas></div>
         </div>
-        <div class="chart-canvas-wrap"><canvas id="chart-cpu" class="chart-canvas"></canvas></div>
-      </div>
 
-      <div class="chart-card">
-        <div class="chart-header">
-          <span class="chart-title">RAM</span>
-          <span id="hist-ram-summary" class="chart-summary">—</span>
+        <div class="chart-card">
+          <div class="chart-header">
+            <span class="chart-title">GPU</span>
+            <select id="hist-gpu-source" class="hist-select hidden"></select>
+            <span id="hist-gpu-summary" class="chart-summary">—</span>
+          </div>
+          <div id="hist-gpu-empty" class="subtitle hidden">Desteklenen GPU geçmişi yok</div>
+          <div id="hist-gpu-wrap" class="chart-canvas-wrap"><canvas id="chart-gpu" class="chart-canvas"></canvas></div>
         </div>
-        <div class="chart-canvas-wrap"><canvas id="chart-ram" class="chart-canvas"></canvas></div>
-      </div>
-
-      <div class="chart-card">
-        <div class="chart-header">
-          <span class="chart-title">GPU</span>
-          <select id="hist-gpu-source" class="hist-select hidden"></select>
-          <span id="hist-gpu-summary" class="chart-summary">—</span>
-        </div>
-        <div id="hist-gpu-empty" class="subtitle hidden">Desteklenen GPU geçmişi yok</div>
-        <div id="hist-gpu-wrap" class="chart-canvas-wrap"><canvas id="chart-gpu" class="chart-canvas"></canvas></div>
       </div>
     </div>
   </div>
@@ -1038,25 +1116,22 @@
 
       function switchTab(tabName) {
         activeTab = tabName;
-        var tabs = ["deck", "monitoring", "history"];
+        var tabs = ["deck", "history"];
         for (var i = 0; i < tabs.length; i++) {
           var pane = byId("tab-" + tabs[i]);
           if (pane) {
-            pane.className = (tabs[i] === tabName) ? "" : "hidden";
+            pane.className = "connected-stage" + (tabs[i] === tabName ? "" : " hidden");
           }
         }
         var bar = byId("main-tabs");
         if (bar) {
           var btns = bar.getElementsByTagName("button");
           for (var j = 0; j < btns.length; j++) {
-            var isLast = btns[j].className.indexOf("tab-btn-last") !== -1;
             var isAct = btns[j].getAttribute("data-tab") === tabName;
-            btns[j].className = "tab-btn" + (isLast ? " tab-btn-last" : "") + (isAct ? " active" : "");
+            btns[j].className = "connected-tab-btn" + (isAct ? " active" : "");
           }
         }
-        if (tabName === "deck") {
-          layoutDeckGrid();
-        } else if (tabName === "history") {
+        if (tabName === "history") {
           redrawHistCharts();
           refreshHistoryCharts();
         }
@@ -1989,18 +2064,46 @@
         var grid = byId("deck-grid");
         if (!grid) { return; }
         grid.innerHTML = "";
+
+        for (var sr = 0; sr < 2; sr++) {
+          for (var sc = 0; sc < 4; sc++) {
+            var slot = document.createElement("div");
+            slot.className = "deck-slot-empty";
+            slot.style.left = (sc * 25) + "%";
+            slot.style.top = (sr * 50) + "%";
+            slot.style.width = "25%";
+            slot.style.height = "50%";
+            var slotInner = document.createElement("div");
+            slotInner.className = "deck-slot-empty-inner";
+            slot.appendChild(slotInner);
+            grid.appendChild(slot);
+          }
+        }
+
         if (!dash || !dash.buttons || dash.buttons.length === 0) {
-          grid.style.height = "60px";
-          setText("deck-status", "Bu dashboard üzerinde buton yok.", "subtitle");
           return;
         }
-        setText(
-          "deck-status",
-          dash.dashboard.name + " (" + dash.profile_type + ") — Rol: " + assignedRole,
-          "subtitle"
-        );
         for (var i = 0; i < dash.buttons.length; i++) {
           var b = dash.buttons[i];
+          var col = (typeof b.grid_x === "number") ? b.grid_x : 0;
+          var row = (typeof b.grid_y === "number") ? b.grid_y : 0;
+          if (col < 0 || col >= 4 || row < 0 || row >= 2) {
+            continue;
+          }
+          var colSpan = b.width_cells || b.col_span || 1;
+          var rowSpan = b.height_cells || b.row_span || 1;
+          if (colSpan < 1) { colSpan = 1; }
+          if (rowSpan < 1) { rowSpan = 1; }
+          colSpan = Math.min(colSpan, 4 - col);
+          rowSpan = Math.min(rowSpan, 2 - row);
+
+          var cell = document.createElement("div");
+          cell.className = "deck-cell";
+          cell.style.left = (col * 25) + "%";
+          cell.style.top = (row * 50) + "%";
+          cell.style.width = (colSpan * 25) + "%";
+          cell.style.height = (rowSpan * 50) + "%";
+
           var el = document.createElement("button");
           el.type = "button";
           var isDisplay = !!(b.action && b.action.behavior_type === "display");
@@ -2042,16 +2145,10 @@
             el.onclick = function () {
               executeDeckButton(this.getAttribute("data-btn-id"));
             };
-          } else {
-            el.onclick = function () {
-              if (assignedRole !== "controller") {
-                setText("deck-status", "Viewer rolü yalnızca görüntüleyebilir.", "status-warn");
-              }
-            };
           }
-          grid.appendChild(el);
+          cell.appendChild(el);
+          grid.appendChild(cell);
         }
-        layoutDeckGrid();
       }
 
       function executeDeckButton(buttonId) {
@@ -2158,7 +2255,7 @@
           landing.className = "connect-landing hidden";
         }
         if (dash) {
-          dash.className = "wrap";
+          dash.className = "connected-shell";
         }
         hideWaitingOverlay();
       }

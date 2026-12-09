@@ -1404,15 +1404,8 @@
       var layout = await invoke("get_dashboard_layout", { dashboardId: dashId, deviceId: activeProfileDeviceId });
       currentLayoutButtons = (layout && layout.buttons) ? layout.buttons : [];
 
-      gridCols = 6;
-      gridRows = 4;
-      for (var m = 0; m < currentLayoutButtons.length; m++) {
-        var bm = currentLayoutButtons[m];
-        var right = (bm.grid_x || 0) + (bm.width_cells || 1);
-        var bottom = (bm.grid_y || 0) + (bm.height_cells || 1);
-        if (right > gridCols) { gridCols = right; }
-        if (bottom > gridRows) { gridRows = bottom; }
-      }
+      gridCols = 4;
+      gridRows = 2;
 
       gridCanvas.style.setProperty("--grid-cols", String(gridCols));
       if (gridDimsEl) {
