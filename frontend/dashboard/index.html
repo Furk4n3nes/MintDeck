@@ -102,13 +102,16 @@
     }
 
     .deck-grid-4x2 {
-      position: relative;
-      width: 100%;
-      height: 100%;
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      bottom: 6px;
+      left: 6px;
     }
 
     .deck-slot-empty {
       position: absolute;
+      z-index: 1;
       padding: 6px;
       box-sizing: border-box;
       pointer-events: none;
@@ -125,6 +128,7 @@
 
     .deck-cell {
       position: absolute;
+      z-index: 2;
       padding: 6px;
       box-sizing: border-box;
     }
@@ -432,31 +436,6 @@
       margin-bottom: 10px;
       font-size: 12px;
       color: #f2cc60;
-    }
-    .deck-grid {
-      position: relative;
-      display: block;
-      width: 100%;
-      min-height: 60px;
-      margin-top: 8px;
-    }
-    .deck-btn {
-      position: absolute;
-      display: block;
-      box-sizing: border-box;
-      border: 2px solid #30363d;
-      border-radius: 8px;
-      padding: 6px;
-      text-align: center;
-      font-size: 13px;
-      font-weight: bold;
-      color: #ffffff;
-      background-color: #1f6feb;
-      cursor: pointer;
-      overflow: hidden;
-      -webkit-user-select: none;
-      user-select: none;
-      -webkit-tap-highlight-color: transparent;
     }
     .deck-btn-icon {
       display: block;
@@ -1131,7 +1110,10 @@
             btns[j].className = "connected-tab-btn" + (isAct ? " active" : "");
           }
         }
-        if (tabName === "history") {
+        if (tabName === "deck") {
+          layoutDeckGrid();
+        } else if (tabName === "history") {
+          layoutDeckGrid();
           redrawHistCharts();
           refreshHistoryCharts();
         }
@@ -1896,82 +1878,71 @@
       }
 
       function layoutDeckGrid() {
+        var vw = (window.visualViewport && window.visualViewport.width)
+          ? Math.round(window.visualViewport.width)
+          : window.innerWidth;
+        var vh = (window.visualViewport && window.visualViewport.height)
+          ? Math.round(window.visualViewport.height)
+          : window.innerHeight;
+        if (!vw || !vh || vw <= 0 || vh <= 0) { return; }
+
+        document.body.style.width = vw + "px";
+        document.body.style.height = vh + "px";
+
+        var dash = byId("connected-dashboard-view");
+        if (dash) {
+          dash.style.width = vw + "px";
+          dash.style.height = vh + "px";
+        }
+
+        var topbar = byId("main-tabs");
+        var topbarH = (topbar && topbar.offsetHeight) ? topbar.offsetHeight : 52;
+        var stageOuterH = Math.max(0, vh - topbarH);
+
+        var tabDeck = byId("tab-deck");
+        if (tabDeck) {
+          tabDeck.style.top = topbarH + "px";
+          tabDeck.style.height = stageOuterH + "px";
+        }
+        var tabHist = byId("tab-history");
+        if (tabHist) {
+          tabHist.style.top = topbarH + "px";
+          tabHist.style.height = stageOuterH + "px";
+        }
+
         var grid = byId("deck-grid");
-        if (!grid || !activeDashboard || !activeDashboard.buttons) { return; }
-        var buttons = activeDashboard.buttons;
-        if (buttons.length === 0) {
-          grid.style.height = "60px";
-          return;
-        }
-        var gridWidth = grid.clientWidth || (window.innerWidth - 40) || 280;
-        var winW = window.innerWidth || gridWidth;
-        var cols = (winW <= 480) ? (winW >= 360 ? 3 : 2) : 4;
-        if (winW > 480) {
-          for (var m = 0; m < buttons.length; m++) {
-            var rightEdge = (buttons[m].grid_x || 0) + (buttons[m].width_cells || 1);
-            if (rightEdge > cols) {
-              cols = rightEdge;
-            }
-          }
-        }
-        var gap = 8;
-        var cellSize = Math.floor((gridWidth - (cols - 1) * gap) / cols);
-        if (cellSize < 44) {
-          cellSize = 44;
-        }
+        if (!grid) { return; }
+        var stageW = Math.max(0, vw - 12);
+        var stageH = Math.max(0, stageOuterH - 12);
 
-        var occupied = [];
-        var placements = [];
-        var maxRow = 1;
+        grid.style.position = "absolute";
+        grid.style.top = "6px";
+        grid.style.left = "6px";
+        grid.style.right = "auto";
+        grid.style.bottom = "auto";
+        grid.style.width = stageW + "px";
+        grid.style.height = stageH + "px";
 
-        for (var i = 0; i < buttons.length; i++) {
-          var b = buttons[i];
-          var w = b.width_cells || 1;
-          var h = b.height_cells || 1;
-          if (w < 1) { w = 1; }
-          if (h < 1) { h = 1; }
-          if (w > cols) { w = cols; }
+        var cellW = stageW / 4;
+        var cellH = stageH / 2;
 
-          var gx = (typeof b.grid_x === "number" && b.grid_x >= 0) ? b.grid_x : 0;
-          var gy = (typeof b.grid_y === "number" && b.grid_y >= 0) ? b.grid_y : 0;
+        var children = grid.children;
+        for (var i = 0; i < children.length; i++) {
+          var child = children[i];
+          var col = parseInt(child.getAttribute("data-col"), 10);
+          var row = parseInt(child.getAttribute("data-row"), 10);
+          if (isNaN(col) || isNaN(row)) { continue; }
+          var colSpan = parseInt(child.getAttribute("data-col-span"), 10);
+          var rowSpan = parseInt(child.getAttribute("data-row-span"), 10);
+          if (isNaN(colSpan) || colSpan < 1) { colSpan = 1; }
+          if (isNaN(rowSpan) || rowSpan < 1) { rowSpan = 1; }
+          colSpan = Math.min(colSpan, 4 - col);
+          rowSpan = Math.min(rowSpan, 2 - row);
 
-          if (!canPlaceCells(occupied, gx, gy, w, h, cols)) {
-            var placed = false;
-            for (var r = 0; r < 64 && !placed; r++) {
-              for (var c = 0; c <= cols - w; c++) {
-                if (canPlaceCells(occupied, c, r, w, h, cols)) {
-                  gx = c;
-                  gy = r;
-                  placed = true;
-                  break;
-                }
-              }
-            }
-          }
-          markCells(occupied, gx, gy, w, h);
-          if (gy + h > maxRow) {
-            maxRow = gy + h;
-          }
-          placements.push({
-            id: b.id,
-            left: gx * (cellSize + gap),
-            top: gy * (cellSize + gap),
-            width: w * cellSize + (w - 1) * gap,
-            height: h * cellSize + (h - 1) * gap
-          });
-        }
-
-        grid.style.height = (maxRow * cellSize + (maxRow - 1) * gap) + "px";
-
-        for (var p = 0; p < placements.length; p++) {
-          var item = placements[p];
-          var el = findDeckButtonElement(item.id);
-          if (el) {
-            el.style.left = item.left + "px";
-            el.style.top = item.top + "px";
-            el.style.width = item.width + "px";
-            el.style.height = item.height + "px";
-          }
+          child.style.left = Math.floor(col * cellW) + "px";
+          child.style.top = Math.floor(row * cellH) + "px";
+          child.style.width = Math.floor(colSpan * cellW) + "px";
+          child.style.height = Math.floor(rowSpan * cellH) + "px";
         }
       }
 
@@ -2069,10 +2040,10 @@
           for (var sc = 0; sc < 4; sc++) {
             var slot = document.createElement("div");
             slot.className = "deck-slot-empty";
-            slot.style.left = (sc * 25) + "%";
-            slot.style.top = (sr * 50) + "%";
-            slot.style.width = "25%";
-            slot.style.height = "50%";
+            slot.setAttribute("data-col", String(sc));
+            slot.setAttribute("data-row", String(sr));
+            slot.setAttribute("data-col-span", "1");
+            slot.setAttribute("data-row-span", "1");
             var slotInner = document.createElement("div");
             slotInner.className = "deck-slot-empty-inner";
             slot.appendChild(slotInner);
@@ -2081,6 +2052,7 @@
         }
 
         if (!dash || !dash.buttons || dash.buttons.length === 0) {
+          layoutDeckGrid();
           return;
         }
         for (var i = 0; i < dash.buttons.length; i++) {
@@ -2099,10 +2071,10 @@
 
           var cell = document.createElement("div");
           cell.className = "deck-cell";
-          cell.style.left = (col * 25) + "%";
-          cell.style.top = (row * 50) + "%";
-          cell.style.width = (colSpan * 25) + "%";
-          cell.style.height = (rowSpan * 50) + "%";
+          cell.setAttribute("data-col", String(col));
+          cell.setAttribute("data-row", String(row));
+          cell.setAttribute("data-col-span", String(colSpan));
+          cell.setAttribute("data-row-span", String(rowSpan));
 
           var el = document.createElement("button");
           el.type = "button";
@@ -2149,6 +2121,7 @@
           cell.appendChild(el);
           grid.appendChild(cell);
         }
+        layoutDeckGrid();
       }
 
       function executeDeckButton(buttonId) {
@@ -2403,6 +2376,16 @@
         updateOverlay();
       }
 
+      function syncViewportHeight() {
+        layoutDeckGrid();
+      }
+
+      function scheduleViewportSync() {
+        layoutDeckGrid();
+        window.setTimeout(layoutDeckGrid, 150);
+        window.setTimeout(layoutDeckGrid, 400);
+      }
+
       function setupFullscreenToggle() {
         var btn = byId("fullscreen-toggle-btn");
         if (!btn) { return; }
@@ -2470,9 +2453,21 @@
           }
         });
 
-        document.addEventListener("fullscreenchange", syncFullscreenState);
-        document.addEventListener("webkitfullscreenchange", syncFullscreenState);
+        document.addEventListener("fullscreenchange", function () {
+          syncFullscreenState();
+          scheduleViewportSync();
+        });
+        document.addEventListener("webkitfullscreenchange", function () {
+          syncFullscreenState();
+          scheduleViewportSync();
+        });
+        window.addEventListener("resize", syncViewportHeight);
+        window.addEventListener("orientationchange", scheduleViewportSync);
+        if (window.visualViewport && typeof window.visualViewport.addEventListener === "function") {
+          window.visualViewport.addEventListener("resize", syncViewportHeight);
+        }
         syncFullscreenState();
+        syncViewportHeight();
       }
 
       if (document.readyState === "loading") {
